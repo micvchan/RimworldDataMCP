@@ -177,7 +177,7 @@ public sealed class DefCatalogService
         }
     }
 
-    /// <summary>按版本获取数据库（懒初始化；未初始化时按请求版本构建）。</summary>
+    /// <summary>按版本获取数据库（懒初始化；缓存优先——未初始化时走与 Initialize 相同的缓存感知流程：cache-hit / 增量 / 全量）。</summary>
     public DefDatabase GetDatabase(string? version = null)
     {
         var key = ResolveVersionKey(version);
@@ -185,8 +185,21 @@ public sealed class DefCatalogService
         {
             if (!_databases.TryGetValue(key, out var db))
             {
-                db = BuildCore(version ?? "current", includeInactive: false).Db;
-                _databases[key] = db;
+                if (_cacheStore != null)
+                {
+                    // 缓存优先：复用 Initialize 的缓存感知流程（有缓存直接加载，无缓存全量构建并写入）。
+                    // 注意：C# Monitor 锁可重入，此处嵌套 lock(_gate) 安全。
+                    Initialize(version ?? "current", includeInactive: false);
+                    db = _databases[key];
+                }
+                else
+                {
+                    // 无缓存存储（测试/纯内存场景）→ 全量构建。
+                    db = BuildCore(version ?? "current", includeInactive: false).Db;
+                    _databases[key] = db;
+                    // 全量构建解析了全部生效文件，记录以便测试断言（与 Initialize 的 full 路径一致）。
+                    _lastParsedFiles = db.Fingerprint.Files.Select(f => f.Key).ToList();
+                }
             }
             return db;
         }

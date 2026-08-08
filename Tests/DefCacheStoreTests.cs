@@ -523,4 +523,94 @@ public class DefCacheStoreTests : IDisposable
         var rows = env.Store.ReadAllRows("1.5");
         Assert.Contains(rows.Defs, d => d.DefName == "Extra_Def");
     }
+
+    // ------------------------------------------------------------------
+    // 懒加载（查询工具自动初始化）：缓存优先
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// 重启后不经显式 Initialize，直接查询（懒加载）→ 应走缓存命中路径，不解析任何 XML 文件。
+    /// 这是「重启后懒加载性能」的行为级保障：缓存命中时解析文件数为 0（慢的是一致性开销，不是 XML 解析）。
+    /// </summary>
+    [Fact]
+    public void LazyLoad_AfterRestart_UsesCache_NoXmlParsing()
+    {
+        using var env = new TestEnv();
+        WriteStandardLayout(env.Temp, env.GameDir);
+
+        // 第一次初始化：全量构建并写入缓存。
+        var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        Assert.Equal("full", s1.Initialize().UpdateMode);
+
+        // 模拟重启：同一缓存目录新建服务，不经 Initialize 直接查询。
+        var s2 = env.NewService();
+        Assert.Null(s2.LastParsedFiles); // 尚未做任何构建
+
+        var def = s2.GetDefByDefName("Weapon_Knife");
+        Assert.NotNull(def);
+        Assert.Equal("Mod Knife", def.Label);          // 结果正确（ModA 后加载覆盖 Core）
+        Assert.Equal("Author.ModA", def.Pack.PackageId);
+        Assert.Null(s2.LastParsedFiles);               // 懒加载命中缓存：解析文件数为 0
+
+        // 懒加载后的数据库可继续正常查询（内存命中）。
+        Assert.Equal("Mod Knife", s2.GetDefByDefName("Weapon_Knife").Label);
+    }
+
+    /// <summary>无缓存存储（测试/纯内存场景）→ 懒加载走全量构建（会解析文件）。</summary>
+    [Fact]
+    public void LazyLoad_WithoutCacheStore_FullBuildParsesFiles()
+    {
+        using var env = new TestEnv();
+        WriteStandardLayout(env.Temp, env.GameDir);
+
+        var service = new DefCatalogService(env.Locator, env.Mods); // 无 cacheStore
+        var def = service.GetDefByDefName("Weapon_Knife");
+
+        Assert.NotNull(def);
+        Assert.Equal("Mod Knife", def.Label);
+        Assert.NotNull(service.LastParsedFiles);       // 全量构建解析了文件
+        Assert.Contains("Defs/Things.xml", service.LastParsedFiles);
+    }
+
+    /// <summary>缓存缺失（首次使用）→ 懒加载全量构建并写入缓存，之后重启可缓存命中。</summary>
+    [Fact]
+    public void LazyLoad_CacheMissing_BuildsAndPersists()
+    {
+        using var env = new TestEnv();
+        WriteStandardLayout(env.Temp, env.GameDir);
+        Assert.False(env.Store.Has("1.5")); // 缓存尚不存在
+
+        var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        var def = s1.GetDefByDefName("Weapon_Knife"); // 懒加载：未命中 → 全量构建
+        Assert.NotNull(def);
+        Assert.Equal("Mod Knife", def.Label);
+        Assert.NotNull(s1.LastParsedFiles);
+        Assert.True(env.Store.Has("1.5")); // 构建结果已写入缓存
+
+        // 重启后 → cache-hit。
+        var s2 = env.NewService();
+        Assert.Equal("cache-hit", s2.Initialize().UpdateMode);
+        Assert.Null(s2.LastParsedFiles);
+        Assert.Equal("Mod Knife", s2.GetDefByDefName("Weapon_Knife").Label);
+    }
+
+    /// <summary>懒加载结果与显式 Initialize 后的结果一致（继承合并 XML 等价）。</summary>
+    [Fact]
+    public void LazyLoad_ResultConsistentWithExplicitInitialize()
+    {
+        using var env = new TestEnv();
+        WriteStandardLayout(env.Temp, env.GameDir);
+
+        var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        var lazy = s1.GetDefByDefName("Weapon_Knife");      // 懒加载
+        var lazyXml = s1.GetResolvedXml(lazy)?.ToString();
+
+        s1.Initialize();                                     // 显式初始化（缓存命中）
+        var explicitDef = s1.GetDefByDefName("Weapon_Knife");
+        var explicitXml = s1.GetResolvedXml(explicitDef)?.ToString();
+
+        Assert.Equal(explicitDef.Label, lazy.Label);
+        Assert.Equal(explicitDef.ParentChain, lazy.ParentChain);
+        Assert.Equal(explicitXml, lazyXml);
+    }
 }
