@@ -140,6 +140,131 @@ public class ModCatalogService
         };
     }
 
+    /// <summary>
+    /// 枚举游戏本体内容包（&lt;游戏目录&gt;/Data/* 下含 About/About.xml 或含 Defs/Patches 目录的子目录）。
+    /// 发现列表顺序仅用于展示：Core 在前，官方 DLC 按 royalty/ideology/biotech/anomaly/odyssey 顺序，其余按目录名。
+    /// 实际加载顺序不由本方法决定（由 ModsConfig 决定，见 GetActiveModOrder）。
+    /// </summary>
+    public List<GameContentPack> GetGameContentPacks()
+    {
+        var gameDir = GetCatalog().Install?.GameDir;
+        if (string.IsNullOrEmpty(gameDir)) return new List<GameContentPack>();
+
+        var dataDir = Path.Combine(gameDir, "Data");
+        if (!Directory.Exists(dataDir)) return new List<GameContentPack>();
+
+        var packs = new List<GameContentPack>();
+        foreach (var dir in Directory.EnumerateDirectories(dataDir))
+        {
+            if (!IsGameContentPack(dir)) continue;
+
+            var dirName = Path.GetFileName(dir);
+            var (packageId, name) = ReadAbout(Path.Combine(dir, "About", "About.xml"));
+            packs.Add(new GameContentPack
+            {
+                PackageId = packageId ?? MapDefaultPackageId(dirName),
+                Name = name,
+                DirectoryName = dirName,
+                RootPath = Path.GetFullPath(dir)
+            });
+        }
+
+        return packs
+            .OrderBy(p => ContentPackDisplayRank(p.DirectoryName))
+            .ThenBy(p => p.DirectoryName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>判定目录是否为游戏内容包：含 About/About.xml，或含 Defs/Patches 子目录。</summary>
+    private static bool IsGameContentPack(string dir)
+        => File.Exists(Path.Combine(dir, "About", "About.xml"))
+           || Directory.Exists(Path.Combine(dir, "Defs"))
+           || Directory.Exists(Path.Combine(dir, "Patches"));
+
+    /// <summary>About.xml 的 packageId 缺失时按目录名映射默认包标识；未知目录名原样兜底。</summary>
+    private static string MapDefaultPackageId(string dirName)
+    {
+        foreach (var (dir, packageId) in DefaultPackageIdMappings)
+        {
+            if (string.Equals(dirName, dir, StringComparison.OrdinalIgnoreCase)) return packageId;
+        }
+        return dirName;
+    }
+
+    private static readonly (string Dir, string PackageId)[] DefaultPackageIdMappings =
+    {
+        ("Core", "ludeon.rimworld"),
+        ("Royalty", "ludeon.rimworld.royalty"),
+        ("Ideology", "ludeon.rimworld.ideology"),
+        ("Biotech", "ludeon.rimworld.biotech"),
+        ("Anomaly", "ludeon.rimworld.anomaly"),
+        ("Odyssey", "ludeon.rimworld.odyssey")
+    };
+
+    /// <summary>展示用排序键：Core 恒第一，官方 DLC 固定顺序在前，其余统一排后。</summary>
+    private static int ContentPackDisplayRank(string dirName)
+    {
+        foreach (var (dir, order) in OfficialDlcDisplayOrder)
+        {
+            if (string.Equals(dirName, dir, StringComparison.OrdinalIgnoreCase)) return order;
+        }
+        return 100;
+    }
+
+    private static readonly (string Dir, int Order)[] OfficialDlcDisplayOrder =
+    {
+        ("Core", 0),
+        ("Royalty", 1),
+        ("Ideology", 2),
+        ("Biotech", 3),
+        ("Anomaly", 4),
+        ("Odyssey", 5)
+    };
+
+    /// <summary>
+    /// 读取 ModsConfig.xml 的 &lt;activeMods&gt;&lt;li&gt; 顺序（用户数据目录优先，回退游戏目录）。
+    /// 返回有序 packageId 列表（含游戏包 packageId，如 ludeon.rimworld），作为统一加载顺序；
+    /// 文件缺失或解析失败返回 null。
+    /// </summary>
+    public List<string>? GetActiveModOrder()
+    {
+        var gameDir = GetCatalog().Install?.GameDir;
+        if (string.IsNullOrEmpty(gameDir)) return null;
+
+        var candidates = new List<string>();
+        var userDataDir = _locator.GetUserDataDir();
+        if (!string.IsNullOrEmpty(userDataDir))
+            candidates.Add(Path.Combine(userDataDir, "Config", "ModsConfig.xml"));
+        candidates.Add(Path.Combine(gameDir, "Config", "ModsConfig.xml"));
+
+        foreach (var path in candidates)
+        {
+            if (!File.Exists(path)) continue;
+            return TryReadActiveModOrder(path);
+        }
+
+        return null;
+    }
+
+    /// <summary>读取 ModsConfig.xml 的 activeMods 有序列表；文件存在但解析失败（XmlException/IO/权限）返回 null。</summary>
+    private static List<string>? TryReadActiveModOrder(string path)
+    {
+        var order = new List<string>();
+        try
+        {
+            var doc = XDocument.Load(path, LoadOptions.None);
+            foreach (var li in doc.Root?.Element("activeMods")?.Elements("li") ?? Enumerable.Empty<XElement>())
+            {
+                var value = li.Value.Trim();
+                if (value.Length > 0) order.Add(value);
+            }
+            return order;
+        }
+        catch (XmlException) { return null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>解析目标版本："current"/空 使用游戏当前版本；否则解析 "major.minor"（允许带 build）。</summary>
     private static (string RequestedVersion, Version Target, string? VersionString) ResolveTargetVersion(string? version, GameVersion? gameVersion)
     {

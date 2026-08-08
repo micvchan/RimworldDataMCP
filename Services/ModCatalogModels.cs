@@ -30,6 +30,22 @@ public record ModRecord
     public LoadFoldersConfig? LoadFolders { get; init; }
 }
 
+/// <summary>游戏本体内容包（Data/ 下 Core 或 DLC）。</summary>
+public record GameContentPack
+{
+    /// <summary>包标识：Core 为 "ludeon.rimworld"，DLC 取 About.xml 的 packageId（缺失时按目录名映射）。</summary>
+    public required string PackageId { get; init; }
+
+    /// <summary>About.xml 的 name；缺失时为 null。</summary>
+    public string? Name { get; init; }
+
+    /// <summary>目录名（Core、Biotech...）。</summary>
+    public required string DirectoryName { get; init; }
+
+    /// <summary>内容包根目录绝对路径（如 &lt;gameDir&gt;/Data/Core）。</summary>
+    public required string RootPath { get; init; }
+}
+
 /// <summary>搜索结果条目（含匹配度）。</summary>
 public record ModMatch(ModRecord Mod, int Score, bool IsActive);
 
