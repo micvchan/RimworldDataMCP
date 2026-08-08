@@ -9,10 +9,12 @@ public class ToolsTests : IDisposable
 {
     private readonly TempFolder _temp = new();
     private readonly ServiceProvider _provider;
+    private readonly string _gameDir;
 
     public ToolsTests()
     {
         var gameDir = _temp.CreateDir("game");
+        _gameDir = gameDir;
         _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
 
         WriteMod(gameDir, "ModA", "Author.A", "Mod A");
@@ -39,6 +41,7 @@ public class ToolsTests : IDisposable
         services.AddSingleton(options);
         services.AddSingleton<RimworldLocator>();
         services.AddSingleton<ModCatalogService>();
+        services.AddSingleton<DefCatalogService>();
         _provider = services.BuildServiceProvider();
         ServiceLocator.SetTestProvider(_provider);
     }
@@ -358,5 +361,61 @@ public class ToolsTests : IDisposable
         {
             ServiceLocator.SetTestProvider(_provider);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // search_defs xpath 模式
+    // ------------------------------------------------------------------
+
+    private void WriteDefsToModA(string content)
+    {
+        var modADir = Path.Combine(_gameDir, "Mods", "ModA");
+        Directory.CreateDirectory(Path.Combine(modADir, "Defs"));
+        File.WriteAllText(Path.Combine(modADir, "Defs", "Things.xml"), content);
+    }
+
+    [Fact]
+    public void SearchDefs_XPathMode_ReturnsMatchedDefs()
+    {
+        WriteDefsToModA(
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>6</MoveSpeed></statBases></ThingDef><ThingDef><defName>Weapon_Sword</defName><label>Sword</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
+
+        // 单 Def 命中。
+        var json = SearchDefsTool.SearchDefs(query: "", xpath: """Defs/ThingDef[defName="Weapon_Knife"]""");
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.Equal("""Defs/ThingDef[defName="Weapon_Knife"]""", data.GetProperty("xpath").GetString());
+        Assert.Equal(1, data.GetProperty("matchedNodeCount").GetInt32());
+        Assert.Equal(1, data.GetProperty("count").GetInt32());
+        Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
+        Assert.Equal("Weapon_Knife", data.GetProperty("results")[0].GetProperty("defName").GetString());
+
+        // 条件命中多 Def。
+        var multi = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef[statBases/MoveSpeed > 5]");
+        using var mdoc = JsonDocument.Parse(multi);
+        var mdata = mdoc.RootElement.GetProperty("data");
+        Assert.Equal(2, mdata.GetProperty("totalMatches").GetInt32());
+        var names = mdata.GetProperty("results").EnumerateArray()
+            .Select(e => e.GetProperty("defName").GetString()).ToList();
+        Assert.Contains("Weapon_Sword", names);
+    }
+
+    [Fact]
+    public void SearchDefs_XPathMode_ModFilter_And_InvalidXPath()
+    {
+        WriteDefsToModA("""<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
+
+        // 未知 mod → mod_not_found。
+        var badMod = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef", mod: "No.Such.Mod");
+        using var bdoc = JsonDocument.Parse(badMod);
+        Assert.Equal("error", bdoc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("mod_not_found", bdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+
+        // 无效 xpath → invalid_xpath。
+        var badXpath = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef[");
+        using var xdoc = JsonDocument.Parse(badXpath);
+        Assert.Equal("error", xdoc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("invalid_xpath", xdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
 }

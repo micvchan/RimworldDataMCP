@@ -285,10 +285,10 @@ dotnet test RimworldDataServer.slnx -c Release
 
 #### `get_def_patches`
 
-按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性仅由补丁 `<xPath>` 判断（**不执行补丁**）：
+按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）：
 
-- defName 级（xpath 含 `defName="<目标>"` 谓词，支持单双引号与 `@defName`）：精确匹配，优先级最高，`matchLevel="defName"`；
-- 类型级（`includeTypeLevel=true` 时返回，xpath 形如 `Defs/<类型>` 无 defName 谓词）：命中该类型全部 Def，`matchLevel="type"`。
+- defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
+- 类型级（`includeTypeLevel=true` 时返回，无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`。
 
 每个补丁条目返回：`operation`（操作类名，如 `PatchOperationAdd`）、`xpath`（该操作含有的全部 xPath，含 Sequence/Conditional 嵌套）、`matchLevel`、来源 mod、`file`/`filePath`、`xml`（完整操作 XML）。
 
@@ -307,6 +307,8 @@ dotnet test RimworldDataServer.slnx -c Release
 
 按 defName 或 label 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 5 个。非正则模式候选获取走 SQLite 索引与 FTS5 加速，正则模式回退内存线性扫描。
 
+可选 `xpath` 参数：直接用 XPath 1.0 在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `Defs/ThingDef[statBases/MoveSpeed > 5]`、`Defs/ThingDef[defName="A" or defName="B"]`）。提供时忽略 `query`/`regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+
 匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30。
 
 ```json
@@ -321,14 +323,16 @@ dotnet test RimworldDataServer.slnx -c Release
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `query` | — | 搜索词（必填）；`regex=true` 时为正则表达式 |
-| `regex` | `false` | 是否把 `query` 当作正则表达式 |
-| `type` | `null` | Def 类型过滤 |
-| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName） |
+| `query` | — | 搜索词（与 `xpath` 至少提供一个）；`regex=true` 时为正则表达式 |
+| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath` 模式忽略） |
+| `type` | `null` | Def 类型过滤（`xpath` 模式忽略） |
+| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath` 模式仍生效，后置过滤） |
 | `limit` | `5` | 返回条数上限（1–50） |
 | `version` | `current` | 目标版本 |
+| `language` | `active` | 搜索所用语言（`xpath` 模式忽略） |
+| `xpath` | `null` | 直接用 XPath 1.0 检索 Def（提供时忽略 query/regex/type/language） |
 
-错误码：`invalid_regex`（正则无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
+错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
 
 #### `list_defs_by_type`
 
@@ -350,7 +354,7 @@ dotnet test RimworldDataServer.slnx -c Release
 
 - **统一加载顺序**：游戏内容包（Core 与 DLC）与 mod 属于同一内容包系统，全部按 ModsConfig.xml `<activeMods>` 的 `<li>` 顺序（packageId 匹配，Core 为 `ludeon.rimworld`、DLC 为 `ludeon.rimworld.royalty` 等）分配递增 loadOrder（0..n），即游戏 RunningMods 顺序。该顺序同时用于 Def 覆盖（后加载覆盖前加载）与继承父节点选择。未列入列表的内容包（未激活 mod、未被列入的 DLC）追加队尾：游戏包按官方顺序（Core → Royalty → Ideology → Biotech → Anomaly → Odyssey）、mod 按目录名排序（`includeInactive=true` 时同规则纳入）。ModsConfig 缺失时（`activeModsKnown=false`）兜底顺序：游戏包（Core → 官方 DLC 顺序）→ 本地 mod（目录名）→ 创意工坊 mod（目录名）。
 - **XML 继承机制**（复刻游戏 `Verse.XmlInheritance`）：凡带 `Name`/`ParentName` 属性的节点均注册进全局继承表；`MayRequire` 未满足的节点不注册；同内容包内 `Name` 重复保留先注册者。父节点在全部注册的同名节点中选 `loadOrder <= 子节点.loadOrder` 且 loadOrder 最大者。合并算法：`Inherit="False"`（忽略大小写）整体替换（清空父对应元素子节点、追加子元素内容、复制子元素属性）；否则清空并复制属性，子元素含直接文本时标量覆盖，子元素无元素子节点时父含元素则不变否则清空；`<li>` 与 `[XmlInheritanceAllowDuplicateNodes]` 字段（`descriptionHyperlinks`/`forcedTraits`/`disallowedTraitsWithDegree`/`agreeableTraits`/`disagreeableTraits`/`nullifyingTraitDegrees`，共 6 个）直接追加，同名元素递归合并。继承为全局解析（跨 mod、跨文件，仅受 loadOrder 约束），环检测并跳过错误节点。
-- **补丁相关性判断**：`get_def_patches` 仅通过解析补丁 `<xPath>` 判断（提取 `defName="..."`/`@defName` 谓词与类型根路径 `Defs/<类型>`），**不执行补丁**；`PatchOperationFindMod` 等门控条件不参与判定。
+- **补丁相关性判断**：`get_def_patches` 用**游戏同款 XPath 求值**判断——在统一 Defs 文档（全部原始 def/模板节点合并，复刻 `CombineIntoUnifiedXML`）上对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中单个或多个 Def；defName 级（xpath 含 `defName` 谓词或命中子集）与 type 级（无谓词且命中该类型全部 Def）两级分类；**不执行补丁**，`PatchOperationFindMod` 等门控条件不参与判定。`search_defs` 的 `xpath` 参数复用同一套求值做直接检索。
 - **SQLite 持久化与缓存指纹**：构建结果持久化为单个 SQLite 文件 `defdb.db`（默认 `%LOCALAPPDATA%\RimworldDataServer\DefDbCache`，可 `--def-db-cache-dir` 覆盖，测试可注入）。缓存指纹 = 版本 + 内容包（集合与顺序）+ ModsConfig 激活顺序 + 每个实际生效 XML 文件的（内容包内相对路径、文件长度、最后修改时间）。指纹完全一致时 `updateMode="cache-hit"`（直接读行重建内存索引，不解析任何 Defs/Patches XML）；XML 文件内容变化（长度/mtime）或增减（含生效文件切换=删旧+增新）时以 **XML 文件为单位**增量更新（`updateMode="incremental"`，报告 `changedFiles`/`addedFiles`/`removedFiles`）；内容包集合/顺序或 ModsConfig 顺序变化走索引级更新（不解析 XML）；仅 `forceRefresh=true` 全量重建（`updateMode="full"`）。缓存文件缺失/损坏/schema 不兼容视为未命中，自动全量构建并写入，不报错。
 - **搜索加速**：非正则模式 defName 前缀/包含走 SQLite LIKE（前缀走索引）、label 子串走 FTS5 全文索引（优先 trigram 分词，SQLite < 3.34 或不可用时回退 LIKE），`type`/`mod` 过滤下推 SQL WHERE；候选集返回后按匹配度评分排序截断。正则模式（`regex=true`）回退内存线性扫描（正则无法走索引）。
 - **性能设计**：文件发现与 XML 解析并行（受 CPU 数约束），单遍注册；初始化**不做**全量继承合并——继承解析在查询时按需执行并记忆化（memoize），父链与继承深度在初始化时一次成型；`defName → Def`、`type → defNames`、`Name → 模板` 均预建内存字典；补丁相关性索引（`defName → 补丁列表`/`type → 补丁列表`）在初始化时建好，`patchCount` 为 O(1)；增量更新只重解析受影响文件并重算「受影响子图」（有效 Def、受影响继承后代的 label/父链/深度、同名候选的父节点选择）。

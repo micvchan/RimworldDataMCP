@@ -89,10 +89,10 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, core, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Core Knife</label><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Core Knife</label><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef></Defs>""");
         var modA = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModA", "Author.ModA", "Mod A");
         WriteXml(_temp, modA, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Mod Knife</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Mod Knife</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.ModA"); // Core=0, ModA=1
 
         var db = service.GetDatabase();
@@ -117,10 +117,10 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, core, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Core Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Core Knife</label></ThingDef></Defs>""");
         var modA = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModA", "Author.ModA", "Mod A");
         WriteXml(_temp, modA, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Mod Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Mod Knife</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "Author.ModA", "ludeon.rimworld"); // ModA=0, Core=1
 
         // 游戏包与 mod 同序：mod 先加载（loadOrder 0），Core 后加载（loadOrder 1）→ Core 生效。
@@ -239,7 +239,7 @@ public class DefCatalogServiceTests : IDisposable
             """<Defs><ThingDef Name="BaseWeapon" Abstract="true"><label>Base Weapon</label><statBases><MoveSpeed>1</MoveSpeed></statBases><comps><li>a</li></comps></ThingDef></Defs>""");
         var modB = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "DefB", "Author.DefB", "Def B");
         WriteXml(_temp, modB, "Defs/Weapon.xml",
-            """<Defs><ThingDef defName="Weapon_X" ParentName="BaseWeapon"><label>X</label><statBases Inherit="False"><MoveSpeed>5</MoveSpeed></statBases><comps><li>b</li></comps></ThingDef></Defs>""");
+            """<Defs><ThingDef ParentName="BaseWeapon"><defName>Weapon_X</defName><label>X</label><statBases Inherit="False"><MoveSpeed>5</MoveSpeed></statBases><comps><li>b</li></comps></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.TemplateA", "Author.DefB");
 
         var def = service.GetDefByDefName("Weapon_X");
@@ -273,7 +273,7 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, core, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Knife</label></ThingDef><ThingDef defName="Weapon_Sword"><label>Sword</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef><ThingDef><defName>Weapon_Sword</defName><label>Sword</label></ThingDef></Defs>""");
         var modP = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
         WriteXml(_temp, modP, "Patches/All.xml",
             """
@@ -340,6 +340,119 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal(2, db.Fingerprint.Files.Count); // 仅 PatchMod 的 2 个 Patches 文件（Core 无 Defs）
     }
 
+    [Fact]
+    public void Patches_MultiDefPredicate_MatchesBothDefNames()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_A</defName><label>A</label></ThingDef><ThingDef><defName>Weapon_B</defName><label>B</label></ThingDef></Defs>""");
+        var modP = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        WriteXml(_temp, modP, "Patches/All.xml",
+            """<Patch><Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[defName="Weapon_A" or defName="Weapon_B"]/label</xPath><value>x</value></Operation></Patch>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Patch");
+
+        var forA = service.GetPatchesForDef("Weapon_A");
+        Assert.Equal(1, forA.Total);
+        Assert.Equal(1, forA.DefNameLevelCount);
+
+        var forB = service.GetPatchesForDef("Weapon_B");
+        Assert.Equal(1, forB.Total);
+        Assert.Equal(1, forB.DefNameLevelCount);
+    }
+
+    [Fact]
+    public void Patches_ConditionPredicate_SubsetIsDefNameLevel()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """
+            <Defs>
+              <ThingDef><defName>Weapon_Slow</defName><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef>
+              <ThingDef><defName>Weapon_Fast</defName><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef>
+            </Defs>
+            """);
+        var modP = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        WriteXml(_temp, modP, "Patches/All.xml",
+            """<Patch><Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[statBases/MoveSpeed > 5]</xPath><value>x</value></Operation></Patch>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Patch");
+
+        var fast = service.GetPatchesForDef("Weapon_Fast");
+        Assert.Equal(1, fast.DefNameLevelCount);
+        Assert.Equal(0, fast.TypeLevelCount);
+
+        var slow = service.GetPatchesForDef("Weapon_Slow");
+        Assert.Equal(0, slow.Total);
+    }
+
+    // ------------------------------------------------------------------
+    // 直接 xpath 检索（游戏式 SelectNodes）
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void QueryDefsByXPath_MatchesMultipleDefs_TypeLevel_ModFilter_Limit()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """
+            <Defs>
+              <ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef>
+              <ThingDef><defName>Weapon_Sword</defName><label>Sword</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef>
+              <RecipeDef><defName>Recipe_Knife</defName></RecipeDef>
+            </Defs>
+            """);
+        var modA = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModA", "Author.ModA", "Mod A");
+        WriteXml(_temp, modA, "Defs/More.xml",
+            """<Defs><ThingDef><defName>Weapon_Dagger</defName><label>Dagger</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.ModA");
+
+        // 条件命中子集（多 Def）。
+        var multi = service.QueryDefsByXPath("Defs/ThingDef[statBases/MoveSpeed > 5]");
+        Assert.Equal(2, multi.Total);
+        Assert.Equal(2, multi.MatchedNodeCount);
+        var multiNames = multi.Defs.Select(d => d.DefName).ToList();
+        Assert.Contains("Weapon_Sword", multiNames);
+        Assert.Contains("Weapon_Dagger", multiNames);
+
+        // 类型级：命中该类型全部 Def（含多个来源）。
+        var typeLevel = service.QueryDefsByXPath("Defs/ThingDef");
+        Assert.Equal(3, typeLevel.Total);
+
+        // mod 后置过滤：只返回 Core 的 ThingDef。
+        var modFiltered = service.QueryDefsByXPath("Defs/ThingDef", mod: "ludeon.rimworld");
+        Assert.Equal(2, modFiltered.Total);
+        Assert.All(modFiltered.Defs, d => Assert.Equal("ludeon.rimworld", d.Pack.PackageId));
+
+        // limit 截断：total 不截断。
+        var limited = service.QueryDefsByXPath("Defs/ThingDef", limit: 2);
+        Assert.Equal(2, limited.Defs.Count);
+        Assert.Equal(3, limited.Total);
+    }
+
+    [Fact]
+    public void QueryDefsByXPath_UnknownMod_ThrowsModNotFound()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml", """<Defs><ThingDef><defName>Weapon_Knife</defName></ThingDef></Defs>""");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.QueryDefsByXPath("Defs/ThingDef", mod: "No.Such.Mod"));
+        Assert.Equal("mod_not_found", ex.Code);
+    }
+
+    [Fact]
+    public void QueryDefsByXPath_InvalidXPath_ThrowsInvalidXpath()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml", """<Defs><ThingDef><defName>Weapon_Knife</defName></ThingDef></Defs>""");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.QueryDefsByXPath("Defs/ThingDef["));
+        Assert.Equal("invalid_xpath", ex.Code);
+    }
+
     // ------------------------------------------------------------------
     // search_defs 评分排序（内存实现）
     // ------------------------------------------------------------------
@@ -352,11 +465,11 @@ public class DefCatalogServiceTests : IDisposable
         WriteXml(_temp, core, "Defs/Things.xml",
             """
             <Defs>
-              <ThingDef defName="Weapon_Knife"><label>Knife</label></ThingDef>
-              <ThingDef defName="Knife"><label>Combat Knife</label></ThingDef>
-              <ThingDef defName="KnifeSharpener"><label>Sharpener</label></ThingDef>
-              <ThingDef defName="Sword"><label>Knife of the Sword</label></ThingDef>
-              <RecipeDef defName="Recipe_Knife"><label>Make Knife</label></RecipeDef>
+              <ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef>
+              <ThingDef><defName>Knife</defName><label>Combat Knife</label></ThingDef>
+              <ThingDef><defName>KnifeSharpener</defName><label>Sharpener</label></ThingDef>
+              <ThingDef><defName>Sword</defName><label>Knife of the Sword</label></ThingDef>
+              <RecipeDef><defName>Recipe_Knife</defName><label>Make Knife</label></RecipeDef>
             </Defs>
             """);
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
@@ -382,13 +495,13 @@ public class DefCatalogServiceTests : IDisposable
         WriteXml(_temp, core, "Defs/Things.xml",
             """
             <Defs>
-              <ThingDef defName="Weapon_Knife"><label>Knife</label></ThingDef>
-              <RecipeDef defName="Recipe_Knife"><label>Make Knife</label></RecipeDef>
+              <ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef>
+              <RecipeDef><defName>Recipe_Knife</defName><label>Make Knife</label></RecipeDef>
             </Defs>
             """);
         var modB = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModB", "Author.B", "B");
         WriteXml(_temp, modB, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_B"><label>Knife B</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_B</defName><label>Knife B</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.B");
 
         // type 过滤（忽略大小写）。
@@ -435,14 +548,14 @@ public class DefCatalogServiceTests : IDisposable
         WriteXml(_temp, core, "Defs/Things.xml",
             """
             <Defs>
-              <ThingDef defName="a_knife"><label>A</label></ThingDef>
-              <ThingDef defName="b_knife"><label>B</label></ThingDef>
-              <RecipeDef defName="r1"><label>R1</label></RecipeDef>
+              <ThingDef><defName>a_knife</defName><label>A</label></ThingDef>
+              <ThingDef><defName>b_knife</defName><label>B</label></ThingDef>
+              <RecipeDef><defName>r1</defName><label>R1</label></RecipeDef>
             </Defs>
             """);
         var modB = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModB", "Author.B", "B");
         WriteXml(_temp, modB, "Defs/Things.xml",
-            """<Defs><ThingDef defName="m_knife"><label>M</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>m_knife</defName><label>M</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.B");
 
         // 类型忽略大小写；defName 忽略大小写排序。
@@ -479,9 +592,9 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService("1.5.4104");
         var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, core, "1.5/Defs/Five.xml",
-            """<Defs><ThingDef defName="V15_Def"><label>1.5</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>V15_Def</defName><label>1.5</label></ThingDef></Defs>""");
         WriteXml(_temp, core, "1.6/Defs/Six.xml",
-            """<Defs><ThingDef defName="V16_Def"><label>1.6</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>V16_Def</defName><label>1.6</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
 
         var db15 = service.GetDatabase("1.5");
@@ -508,7 +621,7 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, Path.Combine(gameDir, "Data", "Core"), "Defs/Things.xml",
-            """<Defs><ThingDef defName="Knife"><label>K</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Knife</defName><label>K</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
 
         var exDef = Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("NoSuchDef"));
@@ -564,14 +677,14 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, core, "Defs/A.xml",
-            """<Defs><ThingDef defName="Core_Def" Name="CoreTemplate"><label>Core Def</label></ThingDef></Defs>""");
+            """<Defs><ThingDef Name="CoreTemplate"><defName>Core_Def</defName><label>Core Def</label></ThingDef></Defs>""");
         WriteXml(_temp, core, "Defs/B.xml",
-            """<Defs><RecipeDef defName="Core_Recipe"><label>CR</label></RecipeDef></Defs>""");
+            """<Defs><RecipeDef><defName>Core_Recipe</defName><label>CR</label></RecipeDef></Defs>""");
         var modA = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModA", "Author.A", "A");
         WriteXml(_temp, modA, "Defs/C.xml",
-            """<Defs><ThingDef defName="Core_Def" ParentName="CoreTemplate"><label>Mod Core</label><statBases><MoveSpeed>3</MoveSpeed></statBases></ThingDef><ThingDef defName="Mod_Only"/></Defs>""");
+            """<Defs><ThingDef ParentName="CoreTemplate"><defName>Core_Def</defName><label>Mod Core</label><statBases><MoveSpeed>3</MoveSpeed></statBases></ThingDef><ThingDef><defName>Mod_Only</defName></ThingDef></Defs>""");
         WriteXml(_temp, modA, "Defs/D.xml",
-            """<Defs><ThingDef defName="Mod_Only2"/><BuildingDef defName="B1"/></Defs>""");
+            """<Defs><ThingDef><defName>Mod_Only2</defName></ThingDef><BuildingDef><defName>B1</defName></BuildingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.A");
 
         var db = service.GetDatabase();
@@ -629,7 +742,7 @@ public class DefCatalogServiceTests : IDisposable
             """<Defs><ThingDef Name="Mid" ParentName="Base"><statBases><MoveSpeed>2</MoveSpeed></statBases></ThingDef></Defs>""");
         var modB = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ChildB", "Author.Child", "Child");
         WriteXml(_temp, modB, "Defs/Child.xml",
-            """<Defs><ThingDef defName="Child" ParentName="Mid"><label>Child Label</label></ThingDef><ThingDef defName="Child2" ParentName="Mid"/></Defs>""");
+            """<Defs><ThingDef ParentName="Mid"><defName>Child</defName><label>Child Label</label></ThingDef><ThingDef ParentName="Mid"><defName>Child2</defName></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Mid", "Author.Child");
 
         var child = service.GetDefByDefName("Child");
@@ -665,7 +778,7 @@ public class DefCatalogServiceTests : IDisposable
         WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         var inact = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "InactiveMod", "Author.Inact", "Inactive");
         WriteXml(_temp, inact, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Hidden_Def"><label>H</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Hidden_Def</defName><label>H</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld"); // InactiveMod 未激活
 
         var db = service.GetDatabase();
@@ -679,7 +792,7 @@ public class DefCatalogServiceTests : IDisposable
         var (service, _, gameDir) = CreateService();
         WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(_temp, Path.Combine(gameDir, "Data", "Core"), "Defs/Things.xml",
-            """<Defs><ThingDef defName="Knife"><label>K</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Knife</defName><label>K</label></ThingDef></Defs>""");
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
 
         var state = service.Initialize();

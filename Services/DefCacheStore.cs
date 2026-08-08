@@ -584,6 +584,38 @@ public sealed class DefCacheStore
         }
     }
 
+    /// <summary>
+    /// 重写该版本的补丁关联索引（patch_defs/patch_types）：先删后按 db.Patches 重插。
+    /// 文件级增量路径 changed 补丁由 ParseFiles 产出空关联，须按全量 defs 重算（recompute）后落库，
+    /// 保证后续 cache-hit 读到正确关联；patch_id 按 db.Patches 顺序从 1 分配（与全量 InsertPatches 一致）。
+    /// </summary>
+    public void RebuildPatchIndex(string version, IEnumerable<PatchRecord> patches)
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(CachePath)) return;
+            using var conn = OpenConnection();
+            EnsureSchema(conn);
+            using var tx = conn.BeginTransaction(deferred: false);
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM patch_defs WHERE version = $version";
+                del.Parameters.AddWithValue("$version", version);
+                del.ExecuteNonQuery();
+            }
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM patch_types WHERE version = $version";
+                del.Parameters.AddWithValue("$version", version);
+                del.ExecuteNonQuery();
+            }
+            InsertPatches(conn, tx, version, patches);
+            tx.Commit();
+        }
+    }
+
     /// <summary>搜索候选 defName 数量上限（调用方在内存评分后截断到最终 limit）。</summary>
     public const int SearchCandidateLimit = 5000;
 

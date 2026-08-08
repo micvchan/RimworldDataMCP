@@ -113,10 +113,10 @@ public class DefCacheStoreTests : IDisposable
     {
         var core = WriteGamePack(temp, gameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(temp, core, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Core Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Core Knife</label></ThingDef></Defs>""");
         var modA = WriteMod(temp, Path.Combine(gameDir, "Mods"), "ModA", "Author.ModA", "Mod A");
         WriteXml(temp, modA, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Mod Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Mod Knife</label></ThingDef></Defs>""");
         WriteModsConfig(temp, gameDir, "ludeon.rimworld", "Author.ModA");
         return (core, modA);
     }
@@ -173,7 +173,7 @@ public class DefCacheStoreTests : IDisposable
 
         // 改写 ModA 的 Things.xml（内容 + mtime 均变化）。
         RewriteFile(thingsPath,
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Mod Knife v2</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Mod Knife v2</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
 
         var state = service.Initialize();
         Assert.Equal("incremental", state.UpdateMode);
@@ -205,7 +205,7 @@ public class DefCacheStoreTests : IDisposable
 
         // 新增文件（键 "Defs/ZNew.xml" 排在 "Defs/Things.xml" 之后 → 新记录生效）。
         var newPath = WriteXml(env.Temp, modA, "Defs/ZNew.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>New Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>New Knife</label></ThingDef></Defs>""");
 
         var stateAdd = service.Initialize();
         Assert.Equal("incremental", stateAdd.UpdateMode);
@@ -243,7 +243,7 @@ public class DefCacheStoreTests : IDisposable
             """
             <Defs>
               <ThingDef Name="MidT"><label>Mid Label</label></ThingDef>
-              <ThingDef defName="ChildDef" ParentName="MidT"/>
+              <ThingDef ParentName="MidT"><defName>ChildDef</defName></ThingDef>
             </Defs>
             """);
         WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld", "Author.ModA");
@@ -261,7 +261,7 @@ public class DefCacheStoreTests : IDisposable
             """
             <Defs>
               <ThingDef Name="MidT" ParentName="BaseT"/>
-              <ThingDef defName="ChildDef" ParentName="MidT"/>
+              <ThingDef ParentName="MidT"><defName>ChildDef</defName></ThingDef>
             </Defs>
             """);
 
@@ -404,7 +404,7 @@ public class DefCacheStoreTests : IDisposable
         using var env = new TestEnv();
         var core = WriteGamePack(env.Temp, env.GameDir, "Core", "ludeon.rimworld", "Core");
         WriteXml(env.Temp, core, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Knife"><label>Knife</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>1</MoveSpeed></statBases></ThingDef></Defs>""");
         var modP = WriteMod(env.Temp, Path.Combine(env.GameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
         WriteXml(env.Temp, modP, "Patches/All.xml",
             """
@@ -442,6 +442,40 @@ public class DefCacheStoreTests : IDisposable
         Assert.Equal(new[] { "Weapon_Knife" }, cached.Patches[0].MatchedDefNames.ToArray());
         Assert.Equal(new[] { "ThingDef" }, cached.Patches[0].MatchedTypes.ToArray());
         Assert.Single(cached.Patches[0].XPaths);
+    }
+
+    [Fact]
+    public void Incremental_PatchIndex_RebuiltForCacheHit()
+    {
+        using var env = new TestEnv();
+        var core = WriteGamePack(env.Temp, env.GameDir, "Core", "ludeon.rimworld", "Core");
+        var thingsPath = WriteXml(env.Temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
+        var modP = WriteMod(env.Temp, Path.Combine(env.GameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        var patchPath = WriteXml(env.Temp, modP, "Patches/All.xml",
+            """<Patch><Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[defName="Weapon_Knife"]/label</xPath><value>x</value></Operation></Patch>""");
+        WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld", "Author.Patch");
+
+        var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        s1.Initialize();
+        Assert.Equal(1, s1.GetPatchesForDef("Weapon_Knife").DefNameLevelCount);
+
+        // 改补丁目标为 Sword + 新增 Sword def → 文件级增量（changed 补丁按全量 defs 重算并重写索引）。
+        RewriteFile(thingsPath,
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef><ThingDef><defName>Weapon_Sword</defName><label>Sword</label></ThingDef></Defs>""");
+        RewriteFile(patchPath,
+            """<Patch><Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[defName="Weapon_Sword"]/label</xPath><value>s</value></Operation></Patch>""");
+
+        var state = s1.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        Assert.Equal(1, s1.GetPatchesForDef("Weapon_Sword").DefNameLevelCount);
+        Assert.Equal(0, s1.GetPatchesForDef("Weapon_Knife").DefNameLevelCount);
+
+        // 重启（新服务实例 + 同缓存）→ cache-hit 读到重算后的补丁关联。
+        var s2 = env.NewService();
+        Assert.Equal("cache-hit", s2.Initialize().UpdateMode);
+        Assert.Equal(1, s2.GetPatchesForDef("Weapon_Sword").DefNameLevelCount);
+        Assert.Equal(0, s2.GetPatchesForDef("Weapon_Knife").DefNameLevelCount);
     }
 
     [Fact]
@@ -510,7 +544,7 @@ public class DefCacheStoreTests : IDisposable
                     ParentName = null,
                     IsAbstract = false,
                     MayRequire = null,
-                    RawXml = """<ThingDef defName="Extra_Def"><label>Extra</label></ThingDef>""",
+                    RawXml = """<ThingDef><defName>Extra_Def</defName><label>Extra</label></ThingDef>""",
                     Seq = 0
                 }
             }
@@ -624,7 +658,7 @@ public class DefCacheStoreTests : IDisposable
         WriteStandardLayout(temp, gameDir);
         var modB = WriteMod(temp, Path.Combine(gameDir, "Mods"), "ModB", "Author.ModB", "Mod B");
         WriteXml(temp, modB, "Defs/Things.xml",
-            """<Defs><ThingDef defName="Weapon_Dagger"><label>Dagger</label></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>Weapon_Dagger</defName><label>Dagger</label></ThingDef></Defs>""");
         return modB;
     }
 

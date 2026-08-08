@@ -97,7 +97,8 @@ public sealed class DefCatalogService
                             // cache-hit：指纹完全一致，不解析任何文件，直接从行重建。
                             var rows = _cacheStore.ReadAllRows(versionKey);
                             db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
-                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization);
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
+                                recomputePatchMatches: false);
                             updateMode = "cache-hit";
                             _lastParsedFiles = null;
                         }
@@ -106,7 +107,8 @@ public sealed class DefCatalogService
                             // 索引级更新：仅内容包集合/顺序或 activeOrder 变化，不解析 XML。
                             var rows = _cacheStore.ReadAllRows(versionKey);
                             db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
-                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization);
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
+                                recomputePatchMatches: false);
                             _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
                             updateMode = "incremental";
                             _lastParsedFiles = null;
@@ -114,11 +116,15 @@ public sealed class DefCatalogService
                         else
                         {
                             // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引与 FTS。
+                            // changed 补丁由 ParseFiles 产生空关联，须按全量 defs 重算（recompute=true），
+                            // 并重写持久化补丁索引（ApplyFileChanges 写入的是空关联）。
                             var (changes, languages) = BuildFileChanges(discovery, diff);
                             _cacheStore.ApplyFileChanges(versionKey, changes, languages);
                             var rows = _cacheStore.ReadAllRows(versionKey);
                             db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
-                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization);
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
+                                recomputePatchMatches: true);
+                            _cacheStore.RebuildPatchIndex(versionKey, db.Patches);
                             _cacheStore.RebuildFts(versionKey, db.EffectiveDefs);
                             if (packOrderChanged || activeOrderChanged)
                                 _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
@@ -286,6 +292,108 @@ public sealed class DefCatalogService
             DefNameLevelCount = defNameLevel.Count,
             TypeLevelCount = typeLevel.Length
         };
+    }
+
+    /// <summary>
+    /// 直接用 XPath 1.0 在统一 Defs 文档（游戏式 SelectNodes）上检索 Def，可命中单个或多个 Def。
+    /// mod 非空时对命中结果后置过滤来源内容包（与 SearchDefs 的 mod 语义一致）。
+    /// 无效 xpath 抛 invalid_xpath；未命中任何 Def 时返回空结果（Total=0）。
+    /// </summary>
+    public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null)
+    {
+        if (string.IsNullOrWhiteSpace(xpath))
+            throw new ArgumentException("xpath 不能为空。", nameof(xpath));
+
+        var db = GetDatabase(version);
+        var analyzer = GetOrCreateAnalyzer(db);
+        var result = analyzer.Match(xpath.Trim());
+        if (!result.IsValid)
+        {
+            throw new ToolErrorException(
+                "invalid_xpath",
+                $"XPath 无效: {xpath}。",
+                hints: new[]
+                {
+                    new ToolErrorHint("search_defs", new { xpath = "Defs/ThingDef[defName=\"MeleeWeapon_Knife\"]" }, "示例 xpath"),
+                    new ToolErrorHint("search_defs", new { xpath = "Defs/ThingDef[statBases/MoveSpeed > 5]" }, "条件 xpath 示例")
+                });
+        }
+
+        ContentPack? modPack = null;
+        if (!string.IsNullOrWhiteSpace(mod))
+        {
+            modPack = MatchContentPack(db.ContentPacks, mod);
+            if (modPack == null)
+            {
+                throw new ToolErrorException(
+                    "mod_not_found",
+                    $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                    hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+            }
+        }
+
+        var defs = new List<DefRecord>();
+        foreach (var defName in result.DefNames)
+        {
+            if (!db.EffectiveDefs.TryGetValue(defName, out var def)) continue;
+            if (modPack != null && !IsSamePack(def.Pack, modPack)) continue;
+            defs.Add(def);
+        }
+        defs.Sort((a, b) => string.Compare(a.DefName, b.DefName, StringComparison.OrdinalIgnoreCase));
+
+        var clampedLimit = Math.Clamp(limit, 1, 50);
+        return new XpathQueryResult
+        {
+            Defs = defs.Take(clampedLimit).ToList(),
+            Total = defs.Count,
+            MatchedNodeCount = result.MatchedNodeCount
+        };
+    }
+
+    /// <summary>取数据库的游戏式 XPath 分析器（统一 Defs 文档），惰性构建并缓存到 db。</summary>
+    private static XpathAnalyzer GetOrCreateAnalyzer(DefDatabase db)
+    {
+        if (db.XpathAnalyzer != null) return db.XpathAnalyzer;
+        lock (db)
+        {
+            if (db.XpathAnalyzer == null)
+            {
+                db.XpathAnalyzer = new XpathAnalyzer(ToAnalyzerNodes(db.Defs, db.Templates));
+            }
+            return db.XpathAnalyzer;
+        }
+    }
+
+    /// <summary>把 def/模板记录转成 XpathAnalyzer 的统一文档节点（模板仅取 Name-only，避免同节点既 def 又模板重复）。</summary>
+    private static XpathDefNode[] ToAnalyzerNodes(IEnumerable<DefRecord> defs, IEnumerable<TemplateRecord> templates)
+    {
+        var nodes = new List<XpathDefNode>();
+        foreach (var def in defs)
+        {
+            nodes.Add(new XpathDefNode
+            {
+                DefName = def.DefName,
+                Type = def.Type,
+                RawXml = def.RawXml,
+                LoadOrder = def.Pack.LoadOrder,
+                File = def.File,
+                Seq = def.Seq
+            });
+        }
+        foreach (var template in templates)
+        {
+            if (template.DefName != null) continue;
+            nodes.Add(new XpathDefNode
+            {
+                DefName = null,
+                Type = template.Type,
+                RawXml = template.RawXml,
+                LoadOrder = template.Pack.LoadOrder,
+                File = template.File,
+                Seq = template.Seq
+            });
+        }
+        return nodes.ToArray();
     }
 
     /// <summary>
@@ -853,20 +961,17 @@ public sealed class DefCatalogService
 
             if (f.IsPatch)
             {
-                // 补丁解析。
+                // 补丁解析：仅收集 xPath；defName/类型命中由 BuildDefDatabase 在统一 Defs 文档上游戏式求值。
                 foreach (var op in root.Elements())
                 {
                     if (op.Attribute("Class") == null) continue;
-                    var analysis = PatchXpathAnalyzer.Analyze(op);
                     var patch = new PatchRecord
                     {
-                        Operation = PatchXpathAnalyzer.ExtractOperationClass(op),
+                        Operation = XpathAnalyzer.ExtractOperationClass(op),
                         Pack = pack,
                         File = f.Key,
                         FilePath = f.Path,
-                        XPaths = analysis.XPaths,
-                        MatchedDefNames = analysis.DefNames,
-                        MatchedTypes = analysis.Types,
+                        XPaths = XpathAnalyzer.CollectXPaths(op),
                         RawXml = op.ToString()
                     };
                     patches.Add(patch);
@@ -1183,10 +1288,34 @@ public sealed class DefCatalogService
         PatchRecord[] patches,
         DefFingerprint fingerprint,
         HashSet<string> installedOrActive,
-        LocalizationBuildData localization)
+        LocalizationBuildData localization,
+        bool recomputePatchMatches = false)
     {
         var packsByPackageId = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
         foreach (var pack in packs) packsByPackageId[pack.PackageId] = pack;
+
+        // 0. 补丁相关性（游戏式）：在统一 Defs 文档（全部原始 def/模板节点）上 SelectNodes 求值每个 xPath。
+        // defName 级：xpath 含 defName 谓词或命中子集；type 级：无 defName 谓词且命中该类型全部 Def（如 Defs/ThingDef）。
+        XpathAnalyzer? analyzer = null;
+        if (recomputePatchMatches)
+        {
+            analyzer = new XpathAnalyzer(ToAnalyzerNodes(defs, templates));
+            foreach (var patch in patches)
+            {
+                patch.MatchedDefNames.Clear();
+                patch.MatchedTypes.Clear();
+                foreach (var xpath in patch.XPaths)
+                {
+                    var r = analyzer.Match(xpath);
+                    if (!r.IsValid || r.MatchedNodeCount == 0) continue; // 无效/零命中不产生关联（等价游戏补丁失败）
+                    var typeLevel = !r.HasDefNamePredicate && r.Types.Count > 0
+                                    && r.Types.All(t => analyzer.DefNamesByType.TryGetValue(t, out var all)
+                                                        && all.Count > 0 && all.IsSubsetOf(r.DefNames));
+                    if (!typeLevel) patch.MatchedDefNames.UnionWith(r.DefNames);
+                    patch.MatchedTypes.UnionWith(r.Types);
+                }
+            }
+        }
 
         // 1. 继承注册：def 与模板统一按 (pack loadOrder, file, seq) 排序；同节点（def+模板）共享 seq，def 在前。
         var events = new List<(ContentPack Pack, string File, int Seq, DefRecord? Def, TemplateRecord? Template)>();
@@ -1359,7 +1488,7 @@ public sealed class DefCatalogService
             DefInjectedCount = localizationIndex.DefInjectedByLang.Values.Sum(d => d.Count)
         };
 
-        return new DefDatabase
+        var db = new DefDatabase
         {
             Version = version,
             ContentPacks = packs,
@@ -1377,6 +1506,8 @@ public sealed class DefCatalogService
             Stats = stats,
             Localization = localizationIndex
         };
+        if (analyzer != null) db.XpathAnalyzer = analyzer;
+        return db;
     }
 
     /// <summary>
@@ -1518,7 +1649,8 @@ public sealed class DefCatalogService
         var parsed = ParseFiles(discovery, discovery.Fingerprint.Files);
         var db = BuildDefDatabase(discovery.VersionKey, discovery.Packs,
             parsed.Defs.ToArray(), parsed.Templates.ToArray(), parsed.Patches.ToArray(),
-            discovery.Fingerprint, discovery.InstalledOrActive, parsed.Localization);
+            discovery.Fingerprint, discovery.InstalledOrActive, parsed.Localization,
+            recomputePatchMatches: true);
         foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
         return (db, discovery.ActiveModsKnown);
     }

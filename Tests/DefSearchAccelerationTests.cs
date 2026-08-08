@@ -120,22 +120,22 @@ public class DefSearchAccelerationTests : IDisposable
         WriteXml(temp, Path.Combine(gameDir, "Data", "Core"), "Defs/Things.xml",
             """
             <Defs>
-              <ThingDef defName="MeleeWeapon_Knife"><label>Knife</label></ThingDef>
-              <ThingDef defName="MeleeWeapon_Sword"><label>Sword</label></ThingDef>
-              <ThingDef defName="Kitchen_Knife"><label>Kitchen Knife</label></ThingDef>
-              <ThingDef defName="Sword"><label>Melee Sword</label></ThingDef>
-              <ThingDef defName="PointyStick"><label>Pointy Sword</label></ThingDef>
-              <ThingDef defName="Stick"><label>Pointy Stick</label></ThingDef>
-              <ThingDef defName="Blade"><label>Knife</label></ThingDef>
-              <RecipeDef defName="Recipe_Knife"><label>Make Knife</label></RecipeDef>
+              <ThingDef><defName>MeleeWeapon_Knife</defName><label>Knife</label></ThingDef>
+              <ThingDef><defName>MeleeWeapon_Sword</defName><label>Sword</label></ThingDef>
+              <ThingDef><defName>Kitchen_Knife</defName><label>Kitchen Knife</label></ThingDef>
+              <ThingDef><defName>Sword</defName><label>Melee Sword</label></ThingDef>
+              <ThingDef><defName>PointyStick</defName><label>Pointy Sword</label></ThingDef>
+              <ThingDef><defName>Stick</defName><label>Pointy Stick</label></ThingDef>
+              <ThingDef><defName>Blade</defName><label>Knife</label></ThingDef>
+              <RecipeDef><defName>Recipe_Knife</defName><label>Make Knife</label></RecipeDef>
             </Defs>
             """);
         WriteMod(temp, gameDir, "ModA", "Author.ModA", "Mod A");
         WriteXml(temp, Path.Combine(gameDir, "Mods", "ModA"), "Defs/Things.xml",
             """
             <Defs>
-              <ThingDef defName="Mod_Melee_Thing"><label>Mod Melee Thing</label></ThingDef>
-              <BuildingDef defName="Melee_Training_Dummy"><label>Dummy</label></BuildingDef>
+              <ThingDef><defName>Mod_Melee_Thing</defName><label>Mod Melee Thing</label></ThingDef>
+              <BuildingDef><defName>Melee_Training_Dummy</defName><label>Dummy</label></BuildingDef>
             </Defs>
             """);
         WriteModsConfig(temp, gameDir, "ludeon.rimworld", "Author.ModA");

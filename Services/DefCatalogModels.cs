@@ -203,11 +203,11 @@ public sealed record PatchRecord
     /// <summary>xpath 分析出的全部 xPath（含 Sequence/Conditional 嵌套）。</summary>
     public required List<string> XPaths { get; init; }
 
-    /// <summary>xpath 分析出的 defName 集合（忽略大小写）。</summary>
-    public required HashSet<string> MatchedDefNames { get; init; }
+    /// <summary>xpath 求值命中的 defName 集合（忽略大小写；构建期由 XpathAnalyzer 计算，默认空）。</summary>
+    public HashSet<string> MatchedDefNames { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>类型集合（忽略大小写）。</summary>
-    public required HashSet<string> MatchedTypes { get; init; }
+    /// <summary>xpath 求值命中的类型集合（忽略大小写；构建期由 XpathAnalyzer 计算，默认空）。</summary>
+    public HashSet<string> MatchedTypes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>操作元素完整 XML。</summary>
     public required string RawXml { get; init; }
@@ -292,6 +292,9 @@ public sealed class DefDatabase
 
     /// <summary>本地化索引（语言 / Keyed / DefInjected）。</summary>
     public required LocalizationIndex Localization { get; init; }
+
+    /// <summary>游戏式 XPath 分析器（统一 Defs 文档；内存查询用，不持久化；惰性构建）。</summary>
+    internal XpathAnalyzer? XpathAnalyzer { get; set; }
 }
 
 public sealed record DefDatabaseStats
@@ -358,6 +361,19 @@ public sealed record PatchQueryResult
     public required int Total { get; init; }
     public required int DefNameLevelCount { get; init; }
     public required int TypeLevelCount { get; init; }
+}
+
+/// <summary>search_defs 的 xpath 模式结果（游戏式 SelectNodes 命中 Def）。</summary>
+public sealed record XpathQueryResult
+{
+    /// <summary>命中且通过 mod 后置过滤后的 Def（按 defName 忽略大小写排序，已按 limit 截断）。</summary>
+    public required List<DefRecord> Defs { get; init; }
+
+    /// <summary>过滤后总数（未截断）。</summary>
+    public required int Total { get; init; }
+
+    /// <summary>xpath 原始匹配节点数（含非 def 节点）。</summary>
+    public required int MatchedNodeCount { get; init; }
 }
 
 /// <summary>search_defs 结果。</summary>

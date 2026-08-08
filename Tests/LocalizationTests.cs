@@ -29,9 +29,9 @@ public abstract class LocalizationTestBase : IDisposable
         _temp.CreateFileIn(coreDir, "Defs/Weapons.xml",
             """
             <Defs>
-              <ThingDef defName="Knife"><label>Combat Knife</label></ThingDef>
-              <ThingDef defName="MeleeWeapon_Knife"><label>core knife</label><description>a sharp blade</description></ThingDef>
-              <ThingDef defName="SharpThing"><label>sharp thing</label></ThingDef>
+              <ThingDef><defName>Knife</defName><label>Combat Knife</label></ThingDef>
+              <ThingDef><defName>MeleeWeapon_Knife</defName><label>core knife</label><description>a sharp blade</description></ThingDef>
+              <ThingDef><defName>SharpThing</defName><label>sharp thing</label></ThingDef>
             </Defs>
             """);
         WriteLanguageInfo(coreDir, "English", "English");
@@ -50,7 +50,7 @@ public abstract class LocalizationTestBase : IDisposable
         File.WriteAllText(Path.Combine(ModADir, "About", "About.xml"),
             """<?xml version="1.0" encoding="utf-8"?><ModMetaData><name>Mod A</name><packageId>Author.ModA</packageId></ModMetaData>""");
         _temp.CreateFileIn(ModADir, "Defs/Override.xml",
-            """<Defs><ThingDef defName="MeleeWeapon_Knife"><label>mod knife</label><description>a mod sharp knife</description></ThingDef></Defs>""");
+            """<Defs><ThingDef><defName>MeleeWeapon_Knife</defName><label>mod knife</label><description>a mod sharp knife</description></ThingDef></Defs>""");
         _temp.CreateFileIn(ModADir, "Languages/English/Keyed/UI.xml",
             "<LanguageData><Greeting>Hello from ModA</Greeting></LanguageData>");
         _temp.CreateFileIn(ModADir, $"Languages/{modAZhDir}/Keyed/ChineseSimplified.xml",

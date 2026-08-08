@@ -29,11 +29,11 @@ public class DefToolsTests : IDisposable
         _temp.CreateFileIn(coreDir, "Defs/Weapons.xml",
             """
             <Defs>
-              <ThingDef defName="Knife"><label>Combat Knife</label></ThingDef>
-              <ThingDef defName="MeleeWeapon_Knife" ParentName="BaseMeleeWeapon"><label>core knife</label><statBases><MoveSpeed>2</MoveSpeed></statBases><comps><li>k1</li></comps></ThingDef>
-              <ThingDef defName="MeleeWeapon_Sword" ParentName="BaseMeleeWeapon"><label>sword</label></ThingDef>
-              <ThingDef defName="Dagger"><label>Knife of the Dagger</label></ThingDef>
-              <RecipeDef defName="Recipe_Knife"><label>make knife</label></RecipeDef>
+              <ThingDef><defName>Knife</defName><label>Combat Knife</label></ThingDef>
+              <ThingDef ParentName="BaseMeleeWeapon"><defName>MeleeWeapon_Knife</defName><label>core knife</label><statBases><MoveSpeed>2</MoveSpeed></statBases><comps><li>k1</li></comps></ThingDef>
+              <ThingDef ParentName="BaseMeleeWeapon"><defName>MeleeWeapon_Sword</defName><label>sword</label></ThingDef>
+              <ThingDef><defName>Dagger</defName><label>Knife of the Dagger</label></ThingDef>
+              <RecipeDef><defName>Recipe_Knife</defName><label>make knife</label></RecipeDef>
             </Defs>
             """);
         _temp.CreateFileIn(coreDir, "Patches/CorePatch.xml",
@@ -56,7 +56,7 @@ public class DefToolsTests : IDisposable
         File.WriteAllText(Path.Combine(modADir, "About", "About.xml"),
             """<?xml version="1.0" encoding="utf-8"?><ModMetaData><name>Mod A</name><packageId>Author.ModA</packageId></ModMetaData>""");
         _temp.CreateFileIn(modADir, "Defs/Override.xml",
-            """<Defs><ThingDef defName="MeleeWeapon_Knife" ParentName="BaseMeleeWeapon"><label>mod knife</label><comps><li>m1</li></comps></ThingDef></Defs>""");
+            """<Defs><ThingDef ParentName="BaseMeleeWeapon"><defName>MeleeWeapon_Knife</defName><label>mod knife</label><comps><li>m1</li></comps></ThingDef></Defs>""");
 
         _temp.CreateFileIn(gameDir, "Config/ModsConfig.xml",
             """
