@@ -307,30 +307,29 @@ dotnet test RimworldDataServer.slnx -c Release
 
 按 defName 或 label 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 5 个。非正则模式候选获取走 SQLite 索引与 FTS5 加速，正则模式回退内存线性扫描。
 
-可选 `xpath` 参数：直接用 XPath 1.0 在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `Defs/ThingDef[statBases/MoveSpeed > 5]`、`Defs/ThingDef[defName="A" or defName="B"]`）。提供时忽略 `query`/`regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
 
 匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30。
 
 ```json
 { "status": "ok", "data": {
-  "query": "knife", "regex": false, "type": null, "mod": null,
-  "defs": [{ "defName": "MeleeWeapon_Knife", "type": "ThingDef", "label": "knife",
-             "packageId": "ludeon.rimworld", "matchScore": 100 }],
-  "count": 1, "totalMatches": 1 } }
+  "count": 1, "totalMatches": 1,
+  "results": [{ "defName": "MeleeWeapon_Knife", "type": "ThingDef", "label": "knife",
+                "packageId": "ludeon.rimworld", "matchScore": 100 }] } }
 ```
 
 参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `query` | — | 搜索词（与 `xpath` 至少提供一个）；`regex=true` 时为正则表达式 |
-| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath` 模式忽略） |
-| `type` | `null` | Def 类型过滤（`xpath` 模式忽略） |
-| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath` 模式仍生效，后置过滤） |
+| `query` | — | 搜索词（必填）：`regex=true` 时为正则表达式；`xpath=true` 时为 XPath 1.0 表达式 |
+| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath=true` 时忽略） |
+| `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
+| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
 | `limit` | `5` | 返回条数上限（1–50） |
 | `version` | `current` | 目标版本 |
-| `language` | `active` | 搜索所用语言（`xpath` 模式忽略） |
-| `xpath` | `null` | 直接用 XPath 1.0 检索 Def（提供时忽略 query/regex/type/language） |
+| `language` | `active` | 搜索所用语言（`xpath=true` 时忽略） |
+| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索 Def（true 时忽略 regex/type/language） |
 
 错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
 

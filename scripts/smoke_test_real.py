@@ -9,6 +9,9 @@ ModsConfig.xml 激活顺序）启动 RimworldDataServer，验证阶段二「Def 
 - 初始化：`forceRefresh=true` 全量构建 vs 缓存命中加载（cache-hit）的墙钟耗时与加速比；
 - 查询：get_def_data / get_def_patches / search_defs / list_defs_by_type 单次调用耗时；
 - 搜索加速：同一查询非正则（SQLite 索引 + FTS5）与正则（内存扫描）路径耗时对比；
+- XPath 查询：search_defs(query=..., xpath=true) 首次调用（惰性构建统一 Defs 文档，复刻游戏
+  CombineIntoUnifiedXML）与 warm 求值耗时，覆盖类型级宽查询 / defName 级 / 条件谓词 /
+  多 Def or / contains / mod 后置过滤与错误路径；
 - 重启后懒加载：新进程直接调用查询工具（不经 initialize），测「缓存命中 + 查询」一次到位耗时；
 - 查询默认只查已激活内容（`--test-inactive` 开启时）：`includeInactive=true` 初始化后查询结果
   与仅激活一致；重启后缓存为含未激活内容写入，懒加载查询仍只返回已激活内容；
@@ -152,6 +155,101 @@ def format_timings(data: dict) -> str:
         f"diff={t.get('diffMs', 0)}ms",
     ]
     return " ".join(parts)
+
+
+def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_package_id: str) -> None:
+    """XPath 查询（search_defs xpath 模式）正确性 + 性能冒烟。
+
+    首次 xpath 调用会惰性构建统一 <Defs> 文档（全部有效 Def + 仅 Name 模板的原始节点，
+    复刻游戏 CombineIntoUnifiedXML），该一次性成本单独计时；之后复用同一文档，仅对比
+    不同 xpath 的求值开销（XPathExpression 按 xpath 字符串缓存，Select 在锁内串行）。
+    knife_package_id 为 get_def_data 解析出的 MeleeWeapon_Knife 来源包（mod 后置过滤断言基准）。
+    """
+    print("--- XPath 查询性能（search_defs xpath 模式）---")
+
+    # 1) 首次调用：触发分析器惰性构建（统一 Defs 文档），成本最高。
+    (r1, ms_first) = measure('search_defs(query=[defName="MeleeWeapon_Knife"]) 首次(含文档构建)', perf,
+                             lambda: ok(call_tool(client, "search_defs",
+                                                  {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True}),
+                                        "search_defs(xpath defName级)"))
+    check(r1["totalMatches"] == 1, f'MeleeWeapon_Knife 应恰好命中 1 个，实际: {r1["totalMatches"]}')
+    check(r1["results"] and r1["results"][0]["defName"] == KNOWN_DEF and r1["results"][0]["type"] == "ThingDef",
+          "首条结果应为 ThingDef 类型")
+    print(f"[ok] search_defs(query=Defs/ThingDef[defName=\"{KNOWN_DEF}\"]) total={r1['totalMatches']} "
+          f"matchedNodeCount={r1['matchedNodeCount']} 耗时={ms_first:.0f}ms（含首次统一文档构建）")
+
+    # 2) 类型级宽查询：Defs/ThingDef 扫描全部原始节点（含 Name-only 模板/同名覆盖）。
+    (r2, ms_wide) = measure('search_defs(query="Defs/ThingDef") 类型级(warm)', perf,
+                            lambda: ok(call_tool(client, "search_defs", {"query": "Defs/ThingDef", "xpath": True, "limit": 50}),
+                                       "search_defs(xpath 类型级)"))
+    check(r2["matchedNodeCount"] >= 500, f"Defs/ThingDef 原始节点数应 >= 500，实际: {r2['matchedNodeCount']}")
+    check(r2["totalMatches"] >= 100, f"Defs/ThingDef 有效 Def 数应 >= 100，实际: {r2['totalMatches']}")
+    check(r2["matchedNodeCount"] >= r2["totalMatches"],
+          "原始节点数应 >= 有效 Def 数（模板/覆盖只计原始节点）")
+    check(r2["count"] == 50 and len(r2["results"]) == 50, "limit=50 应返回 50 条")
+    print(f"[ok] search_defs(query=Defs/ThingDef) total={r2['totalMatches']} "
+          f"matchedNodeCount={r2['matchedNodeCount']} 耗时={ms_wide:.0f}ms")
+
+    # 3) 条件谓词（数字比较）；匹配数取决于真实数据，仅断言非空。
+    (r3, ms_cond) = measure('search_defs(query="Defs/ThingDef[statBases/MoveSpeed > 5]") 条件', perf,
+                            lambda: ok(call_tool(client, "search_defs",
+                                                 {"query": "Defs/ThingDef[statBases/MoveSpeed > 5]", "xpath": True}),
+                                       "search_defs(xpath 条件)"))
+    check(r3["totalMatches"] >= 1, f'statBases/MoveSpeed > 5 应至少 1 个匹配，实际: {r3["totalMatches"]}')
+    print(f"[ok] search_defs(query=Defs/ThingDef[statBases/MoveSpeed > 5]) total={r3['totalMatches']} "
+          f"matchedNodeCount={r3['matchedNodeCount']} 耗时={ms_cond:.0f}ms")
+
+    # 4) 多 Def：or 谓词一次命中两个已知 defName（Core 真实数据）。
+    (r4, ms_or) = measure('search_defs(query="[defName=Knife or defName=Club]") 多Def', perf,
+                          lambda: ok(call_tool(client, "search_defs",
+                                               {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife" or defName="MeleeWeapon_Club"]', "xpath": True}),
+                                     "search_defs(xpath or)"))
+    names4 = {x["defName"] for x in r4["results"]}
+    check(r4["totalMatches"] >= 2 and {"MeleeWeapon_Knife", "MeleeWeapon_Club"} <= names4,
+          f'or 谓词应同时命中 Knife/Club，实际 total={r4["totalMatches"]} names={names4}')
+    print(f"[ok] search_defs(query=or 双 def) total={r4['totalMatches']} "
+          f"matchedNodeCount={r4['matchedNodeCount']} 耗时={ms_or:.0f}ms")
+
+    # 5) contains 字符串谓词（真实 knife 描述含 "sharp"，XPath 字符串比较大小写敏感）。
+    (r5, ms_cont) = measure("search_defs(query=[contains(description,'sharp')])", perf,
+                            lambda: ok(call_tool(client, "search_defs",
+                                                 {"query": "Defs/ThingDef[contains(description, 'sharp')]", "xpath": True}),
+                                       "search_defs(xpath contains)"))
+    check(r5["totalMatches"] >= 1, f'contains(description,"sharp") 应至少 1 个，实际: {r5["totalMatches"]}')
+    print(f"[ok] search_defs(query=contains(description,'sharp')) total={r5['totalMatches']} "
+          f"matchedNodeCount={r5['matchedNodeCount']} 耗时={ms_cont:.0f}ms")
+
+    # 6) mod 后置过滤：与 get_def_data 解析出的来源动态对齐（Knife 是否被 mod 覆盖均成立）。
+    (r6, ms_mod) = measure('search_defs(query=[defName=Knife], mod=ludeon.rimworld)', perf,
+                           lambda: ok(call_tool(client, "search_defs",
+                                                {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True,
+                                                 "mod": "ludeon.rimworld"}),
+                                      "search_defs(xpath+mod)"))
+    expected = 1 if knife_package_id.lower() == "ludeon.rimworld" else 0
+    check(r6["totalMatches"] == expected and all(x["packageId"].lower() == "ludeon.rimworld" for x in r6["results"]),
+          f"xpath+mod 后置过滤应命中 {expected} 个 ludeon.rimworld，"
+          f"实际: total={r6['totalMatches']} pkgs={[x['packageId'] for x in r6['results']]}")
+    print(f"[ok] search_defs(xpath+mod=ludeon.rimworld) total={r6['totalMatches']} 耗时={ms_mod:.0f}ms")
+
+    # 7) 错误路径：无效 xpath → invalid_xpath；未知 mod → mod_not_found。
+    (e, _) = measure("search_defs(invalid xpath) 错误路径", perf,
+                     lambda: call_tool(client, "search_defs", {"query": "Defs/ThingDef[", "xpath": True}))
+    check(e["status"] == "error" and e["error"]["code"] == "invalid_xpath",
+          f"无效 xpath 应返回 invalid_xpath，实际: {e.get('error', {}).get('code')}")
+    (e2, _) = measure("search_defs(xpath+未知mod) 错误路径", perf,
+                      lambda: call_tool(client, "search_defs",
+                                        {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True, "mod": "no.such.mod"}))
+    check(e2["status"] == "error" and e2["error"]["code"] == "mod_not_found",
+          f"未知 mod 应返回 mod_not_found，实际: {e2.get('error', {}).get('code')}")
+    print("[ok] search_defs（invalid_xpath / mod_not_found 错误路径）")
+
+    # 8) 重复宽查询：复用文档 + 编译缓存，对比首次展示收益。
+    (r2b, ms_wide2) = measure('search_defs(query="Defs/ThingDef") 再次(表达式缓存)', perf,
+                              lambda: ok(call_tool(client, "search_defs", {"query": "Defs/ThingDef", "xpath": True, "limit": 50}),
+                                         "search_defs(xpath 类型级再次)"))
+    check(r2b["totalMatches"] == r2["totalMatches"], "相同 xpath 重复求值结果应一致")
+    print(f"[ok] search_defs(query=Defs/ThingDef) 再次 total={r2b['totalMatches']} 耗时={ms_wide2:.0f}ms"
+          + (f"（复用文档+编译表达式，较首次 {ms_wide:.0f}ms 快 {ms_wide / ms_wide2:.0f}x）" if ms_wide2 > 0 else ""))
 
 
 def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, float]], test_inactive: bool) -> dict:
@@ -318,6 +416,9 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           f"无效正则应返回 invalid_regex，实际: {e2.get('error', {}).get('code')}")
     print("[ok] search_defs（invalid_regex 错误路径）")
 
+    # --- search_defs：xpath 模式（正确性 + 性能：首次文档构建 / warm 求值对比）---
+    xpath_perf_queries(client, perf, d["mod"]["packageId"])
+
     # --- list_defs_by_type ---
     (l, ms) = measure('list_defs_by_type(type=ThingDef, limit=5)', perf,
                       lambda: ok(call_tool(client, "list_defs_by_type",
@@ -361,7 +462,6 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                        lambda: ok(call_tool(client, "search_defs", {"query": "knife", "language": "English"}),
                                   "search_defs(language)"))
     check(s3["totalMatches"] >= 1, "search_defs(language=English) 应至少 1 个匹配")
-    check(s3.get("language") == "English", "search_defs 响应 language 应为 English")
     print(f"[ok] search_defs(language=English) totalMatches={s3['totalMatches']} 耗时={ms:.0f}ms")
 
     if test_inactive:

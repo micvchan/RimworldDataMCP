@@ -378,13 +378,9 @@ public class DefToolsTests : IDisposable
 
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal("knife", data.GetProperty("query").GetString());
-        Assert.False(data.GetProperty("regex").GetBoolean());
+        // 输出不回显输入参数（query/regex/type/mod 等），只含结果字段。
         Assert.Equal(4, data.GetProperty("count").GetInt32());
         Assert.Equal(4, data.GetProperty("totalMatches").GetInt32());
-        // type/mod 未传 → 省略。
-        Assert.False(data.TryGetProperty("type", out _));
-        Assert.False(data.TryGetProperty("mod", out _));
 
         var results = data.GetProperty("results");
         // 排序：defName 精确 100 > defName 包含 60（同分按 defName 字典序）> label 包含 30。
@@ -405,7 +401,6 @@ public class DefToolsTests : IDisposable
         // type 过滤（忽略大小写）。
         var byType = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", type: "recipeDef"));
         var data1 = byType.RootElement.GetProperty("data");
-        Assert.Equal("recipeDef", data1.GetProperty("type").GetString());
         Assert.Equal(1, data1.GetProperty("count").GetInt32());
         Assert.Equal("Recipe_Knife", data1.GetProperty("results")[0].GetProperty("defName").GetString());
         byType.Dispose();
@@ -413,7 +408,6 @@ public class DefToolsTests : IDisposable
         // mod 过滤：仅有效来源为 Core 的 def（ModA 覆盖的 MeleeWeapon_Knife 被排除）。
         var byMod = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", mod: "ludeon.rimworld"));
         var data2 = byMod.RootElement.GetProperty("data");
-        Assert.Equal("ludeon.rimworld", data2.GetProperty("mod").GetString());
         Assert.Equal(3, data2.GetProperty("count").GetInt32());
         Assert.DoesNotContain(data2.GetProperty("results").EnumerateArray(),
             e => e.GetProperty("defName").GetString() == "MeleeWeapon_Knife");

@@ -317,8 +317,8 @@ public sealed class DefCatalogService
                 $"XPath 无效: {xpath}。",
                 hints: new[]
                 {
-                    new ToolErrorHint("search_defs", new { xpath = "Defs/ThingDef[defName=\"MeleeWeapon_Knife\"]" }, "示例 xpath"),
-                    new ToolErrorHint("search_defs", new { xpath = "Defs/ThingDef[statBases/MoveSpeed > 5]" }, "条件 xpath 示例")
+                    new ToolErrorHint("search_defs", new { query = "Defs/ThingDef[defName=\"MeleeWeapon_Knife\"]", xpath = true }, "示例 xpath"),
+                    new ToolErrorHint("search_defs", new { query = "Defs/ThingDef[statBases/MoveSpeed > 5]", xpath = true }, "条件 xpath 示例")
                 });
         }
 

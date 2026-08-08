@@ -381,18 +381,17 @@ public class ToolsTests : IDisposable
             """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>6</MoveSpeed></statBases></ThingDef><ThingDef><defName>Weapon_Sword</defName><label>Sword</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
 
         // 单 Def 命中。
-        var json = SearchDefsTool.SearchDefs(query: "", xpath: """Defs/ThingDef[defName="Weapon_Knife"]""");
+        var json = SearchDefsTool.SearchDefs(query: """Defs/ThingDef[defName="Weapon_Knife"]""", xpath: true);
         using var doc = JsonDocument.Parse(json);
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal("""Defs/ThingDef[defName="Weapon_Knife"]""", data.GetProperty("xpath").GetString());
         Assert.Equal(1, data.GetProperty("matchedNodeCount").GetInt32());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
         Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
         Assert.Equal("Weapon_Knife", data.GetProperty("results")[0].GetProperty("defName").GetString());
 
         // 条件命中多 Def。
-        var multi = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef[statBases/MoveSpeed > 5]");
+        var multi = SearchDefsTool.SearchDefs(query: "Defs/ThingDef[statBases/MoveSpeed > 5]", xpath: true);
         using var mdoc = JsonDocument.Parse(multi);
         var mdata = mdoc.RootElement.GetProperty("data");
         Assert.Equal(2, mdata.GetProperty("totalMatches").GetInt32());
@@ -407,13 +406,13 @@ public class ToolsTests : IDisposable
         WriteDefsToModA("""<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
 
         // 未知 mod → mod_not_found。
-        var badMod = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef", mod: "No.Such.Mod");
+        var badMod = SearchDefsTool.SearchDefs(query: "Defs/ThingDef", xpath: true, mod: "No.Such.Mod");
         using var bdoc = JsonDocument.Parse(badMod);
         Assert.Equal("error", bdoc.RootElement.GetProperty("status").GetString());
         Assert.Equal("mod_not_found", bdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
 
         // 无效 xpath → invalid_xpath。
-        var badXpath = SearchDefsTool.SearchDefs(query: "", xpath: "Defs/ThingDef[");
+        var badXpath = SearchDefsTool.SearchDefs(query: "Defs/ThingDef[", xpath: true);
         using var xdoc = JsonDocument.Parse(badXpath);
         Assert.Equal("error", xdoc.RootElement.GetProperty("status").GetString());
         Assert.Equal("invalid_xpath", xdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
