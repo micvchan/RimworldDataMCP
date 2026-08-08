@@ -128,7 +128,6 @@ dotnet build RimworldDataServer.slnx -c Release
 ```json
 // search_mods({ "query": "achtung" })
 { "status": "ok", "data": {
-  "query": "achtung", "regex": false,
   "mods": [{ "packageId": "brrainz.achtung", "name": "Achtung!", "directoryName": "730936602",
              "source": "Workshop", "path": "D:\\...\\730936602", "workshopId": "730936602",
              "isActive": true, "matchScore": 60 }],
@@ -156,7 +155,6 @@ dotnet build RimworldDataServer.slnx -c Release
            "source": "Workshop", "path": "D:\\...\\730936602" },
   "gameVersion": { "versionString": "1.6.4871",
                    "versionStringWithoutBuild": "1.6", "major": 1, "minor": 6, "build": 4871 },
-  "requestedVersion": "current",
   "resolvedVersion": "1.6",
   "assemblies": ["D:\\...\\730936602\\1.6\\Assemblies\\Achtung.dll", "..."],
   "count": 19 } }
@@ -333,7 +331,7 @@ dotnet build RimworldDataServer.slnx -c Release
 ```json
 // find_keyed_translation({ "query": "已停产", "language": "ChineseSimplified" })
 { "status": "ok", "data": {
-  "query": "已停产", "language": "active", "resolvedLanguage": "ChineseSimplified",
+  "resolvedLanguage": "ChineseSimplified",
   "matches": [{ "key": "SomeKey", "value": "该物品已停产。", "language": "ChineseSimplified",
                 "isPlaceholder": false, "line": 12,
                 "file": "Languages/ChineseSimplified/Keyed/UI.xml",

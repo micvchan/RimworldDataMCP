@@ -28,11 +28,8 @@ public static class ListDefsByTypeTool
 
             return new
             {
-                type = type.Trim(),
-                mod = string.IsNullOrWhiteSpace(mod) ? null : mod.Trim(),
                 count = result.DefNames.Count,
                 total = result.Total,
-                offset,
                 defNames = result.DefNames
             };
         });

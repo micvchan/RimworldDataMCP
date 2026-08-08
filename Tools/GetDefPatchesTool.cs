@@ -31,8 +31,6 @@ public static class GetDefPatchesTool
                 total = result.Total,
                 defNameLevelCount = result.DefNameLevelCount,
                 typeLevelCount = result.TypeLevelCount,
-                limit = clampedLimit,
-                includeTypeLevel,
                 patches = result.Patches.Select(p => new
                 {
                     operation = p.Operation,

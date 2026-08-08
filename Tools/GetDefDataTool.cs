@@ -110,7 +110,6 @@ public static class GetDefDataTool
 
             return new
             {
-                name = name.Trim(),
                 count = filtered.Count,
                 templates = filtered.Select(t => new
                 {

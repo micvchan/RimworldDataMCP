@@ -266,7 +266,6 @@ public class ToolsTests : IDisposable
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
             var data = doc.RootElement.GetProperty("data");
-            Assert.Equal("current", data.GetProperty("requestedVersion").GetString());
             Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
             Assert.Equal("1.5.4104", data.GetProperty("gameVersion").GetProperty("versionString").GetString());
             Assert.Equal(3, data.GetProperty("count").GetInt32());
@@ -288,7 +287,6 @@ public class ToolsTests : IDisposable
             var explicitJson = GetModAssembliesTool.GetModAssemblies("ModC", version: "1.6");
             using var edoc = JsonDocument.Parse(explicitJson);
             var edata = edoc.RootElement.GetProperty("data");
-            Assert.Equal("1.6", edata.GetProperty("requestedVersion").GetString());
             Assert.Equal("1.6", edata.GetProperty("resolvedVersion").GetString());
             Assert.Equal(3, edata.GetProperty("count").GetInt32());
             var explicitNames = edata.GetProperty("assemblies").EnumerateArray()

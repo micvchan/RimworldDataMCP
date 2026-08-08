@@ -34,8 +34,6 @@ public static class FindKeyedTranslationTool
 
             return new
             {
-                query = query.Trim(),
-                language = string.IsNullOrWhiteSpace(language) ? "active" : language.Trim(),
                 resolvedLanguage = lang.FriendlyNameEnglish,
                 count = result.Items.Count,
                 totalMatches = result.Total,

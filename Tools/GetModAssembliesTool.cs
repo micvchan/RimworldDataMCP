@@ -33,7 +33,6 @@ public static class GetModAssembliesTool
                     path = record.ModPath
                 },
                 gameVersion = resolution.GameVersion,
-                requestedVersion = resolution.RequestedVersion,
                 resolvedVersion = resolution.ResolvedVersion,
                 assemblies = resolution.EffectiveAssemblies,
                 count = resolution.EffectiveAssemblies.Count,

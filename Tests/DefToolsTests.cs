@@ -230,7 +230,6 @@ public class DefToolsTests : IDisposable
 
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal("BaseMeleeWeapon", data.GetProperty("name").GetString());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
 
         var t = data.GetProperty("templates")[0];
@@ -312,8 +311,6 @@ public class DefToolsTests : IDisposable
         Assert.Equal(1, data.GetProperty("total").GetInt32());
         Assert.Equal(1, data.GetProperty("defNameLevelCount").GetInt32());
         Assert.Equal(0, data.GetProperty("typeLevelCount").GetInt32());
-        Assert.Equal(5, data.GetProperty("limit").GetInt32());
-        Assert.False(data.GetProperty("includeTypeLevel").GetBoolean());
 
         var p0 = data.GetProperty("patches")[0];
         Assert.Equal("PatchOperationAdd", p0.GetProperty("operation").GetString());
@@ -335,25 +332,18 @@ public class DefToolsTests : IDisposable
         Assert.Equal("defName", data2.GetProperty("patches")[0].GetProperty("matchLevel").GetString());
         Assert.Equal("type", data2.GetProperty("patches")[1].GetProperty("matchLevel").GetString());
         Assert.Equal("PatchOperationReplace", data2.GetProperty("patches")[1].GetProperty("operation").GetString());
-        Assert.True(data2.GetProperty("includeTypeLevel").GetBoolean());
         withType.Dispose();
     }
 
     [Fact]
     public void GetDefPatches_LimitClamp_And_EmptyDefName()
     {
-        // limit=1 截断返回列表但 total 保持完整；limit 回显收敛后的值。
+        // limit=1 截断返回列表但 total 保持完整。
         var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", limit: 1, includeTypeLevel: true);
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal(1, data.GetProperty("limit").GetInt32());
         Assert.Single(data.GetProperty("patches").EnumerateArray());
         Assert.Equal(2, data.GetProperty("total").GetInt32());
-
-        // limit 超界 clamp 到 50。
-        var clamped = JsonDocument.Parse(GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", limit: 999, includeTypeLevel: true));
-        Assert.Equal(50, clamped.RootElement.GetProperty("data").GetProperty("limit").GetInt32());
-        clamped.Dispose();
 
         // 空 defName → invalid_argument。
         var empty = JsonDocument.Parse(GetDefPatchesTool.GetDefPatches(""));
@@ -457,17 +447,14 @@ public class DefToolsTests : IDisposable
 
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal("ThingDef", data.GetProperty("type").GetString());
         Assert.Equal(4, data.GetProperty("count").GetInt32());
         Assert.Equal(4, data.GetProperty("total").GetInt32());
-        Assert.Equal(0, data.GetProperty("offset").GetInt32());
         Assert.Equal(new[] { "Dagger", "Knife", "MeleeWeapon_Knife", "MeleeWeapon_Sword" },
             data.GetProperty("defNames").EnumerateArray().Select(e => e.GetString()).ToArray());
 
         // mod 过滤：仅有效来源为 Core 的 def。
         var coreOnly = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", mod: "ludeon.rimworld"));
         var data2 = coreOnly.RootElement.GetProperty("data");
-        Assert.Equal("ludeon.rimworld", data2.GetProperty("mod").GetString());
         Assert.Equal(3, data2.GetProperty("count").GetInt32());
         Assert.Equal(3, data2.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "Dagger", "Knife", "MeleeWeapon_Sword" },
@@ -479,7 +466,6 @@ public class DefToolsTests : IDisposable
         var data3 = page.RootElement.GetProperty("data");
         Assert.Equal(2, data3.GetProperty("count").GetInt32());
         Assert.Equal(4, data3.GetProperty("total").GetInt32());
-        Assert.Equal(1, data3.GetProperty("offset").GetInt32());
         Assert.Equal(new[] { "Knife", "MeleeWeapon_Knife" },
             data3.GetProperty("defNames").EnumerateArray().Select(e => e.GetString()).ToArray());
         page.Dispose();

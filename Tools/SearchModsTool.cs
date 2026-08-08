@@ -20,8 +20,6 @@ public static class SearchModsTool
 
             return new
             {
-                query = query.Trim(),
-                regex,
                 mods = items.Select(r => new
                 {
                     r.Mod.PackageId,
