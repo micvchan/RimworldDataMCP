@@ -38,6 +38,9 @@ public sealed class DefCatalogService
     /// <summary>本次 Initialize 实际解析的文件相对路径（cache-hit / 索引级更新为 null；全量为全部文件键）。</summary>
     internal IReadOnlyList<string>? LastParsedFiles => _lastParsedFiles;
 
+    /// <summary>最近一次 SearchDefs 走的路径（"sqlite" 或 "memory"；测试断言加速是否生效用）。</summary>
+    internal string? LastSearchMode { get; private set; }
+
     /// <summary>
     /// 初始化指定版本的 Def 数据库：缓存命中直接加载（cache-hit），文件级变化增量更新（incremental），
     /// 未命中/损坏/forceRefresh 全量构建并写入缓存（full）。
@@ -260,7 +263,9 @@ public sealed class DefCatalogService
     }
 
     /// <summary>
-    /// 搜索有效 Def（内存实现，Task 5 会加 SQLite 加速路径，API 不变）。
+    /// 搜索有效 Def。非正则模式在满足加速条件时候选获取走 SQLite（defName LIKE + label FTS5，
+    /// type/mod 过滤下推 SQL），候选在内存按既有评分规则排序截断，与内存路径结果完全一致；
+    /// 正则模式与不满足加速条件时回退内存线性扫描。API 与错误语义保持不变。
     /// 匹配度：defName 精确 100 &gt; 前缀 80 &gt; 包含 60 &gt; label 精确 50 &gt; 前缀 40 &gt; 包含 30。
     /// </summary>
     public SearchResult SearchDefs(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null)
@@ -284,6 +289,35 @@ public sealed class DefCatalogService
         }
 
         var clampedLimit = Math.Clamp(limit, 1, 50);
+
+        // SQLite 加速路径：候选集（defName LIKE + label FTS，type/mod 下推）是内存全匹配的超集，
+        // 候选记录在内存复用同一套评分/过滤/排序，保证两路径结果一致；SQL 异常返回 null 时回退内存。
+        if (!useRegex && CanUseSqliteSearch(db.Version, query))
+        {
+            var candidates = _cacheStore!.SearchDefNames(db.Version, query, type, mod);
+            if (candidates != null)
+            {
+                var candidateDefs = new List<DefRecord>(candidates.Count);
+                foreach (var defName in candidates)
+                {
+                    if (db.EffectiveDefs.TryGetValue(defName, out var def))
+                        candidateDefs.Add(def);
+                }
+                LastSearchMode = "sqlite";
+                return ScoreAndRank(candidateDefs, query, useRegex: false, type, modPack, clampedLimit);
+            }
+        }
+
+        LastSearchMode = "memory";
+        return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit);
+    }
+
+    /// <summary>
+    /// 对给定 Def 集合评分 + type/mod 过滤 + 排序 + 截断（内存与 SQLite 路径共用，保证同一份评分逻辑）。
+    /// </summary>
+    private static SearchResult ScoreAndRank(
+        IEnumerable<DefRecord> defs, string query, bool useRegex, string? type, ContentPack? modPack, int limit)
+    {
         var results = new List<DefSearchMatch>();
 
         if (useRegex)
@@ -302,7 +336,7 @@ public sealed class DefCatalogService
                     hints: new[] { new ToolErrorHint("search_defs", new { regex = false, query }, "关闭 regex 按普通文本匹配") });
             }
 
-            foreach (var def in db.EffectiveDefs.Values)
+            foreach (var def in defs)
             {
                 if (!MatchesTypeAndMod(def, type, modPack)) continue;
                 var score = 0;
@@ -313,7 +347,7 @@ public sealed class DefCatalogService
         }
         else
         {
-            foreach (var def in db.EffectiveDefs.Values)
+            foreach (var def in defs)
             {
                 if (!MatchesTypeAndMod(def, type, modPack)) continue;
                 var score = ScoreDef(def, query);
@@ -332,9 +366,34 @@ public sealed class DefCatalogService
 
         return new SearchResult
         {
-            Items = results.Take(clampedLimit).ToList(),
+            Items = results.Take(limit).ToList(),
             Total = results.Count
         };
+    }
+
+    /// <summary>
+    /// SQLite 加速是否可安全启用：该版本已持久化到缓存 + FTS trigram 可用 + 查询长度 ≥ 3
+    /// + 查询为 FTS 安全字符。满足时 defName LIKE + label FTS 候选集是内存全匹配的超集；
+    /// 不满足（如 label 查询过短、含 FTS 语法字符）时回退内存，保证结果一致。
+    /// </summary>
+    private bool CanUseSqliteSearch(string version, string query)
+    {
+        if (_cacheStore == null) return false;
+        if (!_cacheStore.Has(version)) return false;
+        if (!_cacheStore.FtsTrigram) return false;
+        if (query.Length < 3) return false;
+        if (!IsFtsSafeQuery(query)) return false;
+        return true;
+    }
+
+    /// <summary>查询仅含字母/数字/空格/下划线时，FTS5 MATCH（phrase）等价于字面子串匹配；含其他字符（如 " ( ) * -）时回退内存。</summary>
+    private static bool IsFtsSafeQuery(string query)
+    {
+        foreach (var c in query)
+        {
+            if (!char.IsLetterOrDigit(c) && c != ' ' && c != '_') return false;
+        }
+        return true;
     }
 
     /// <summary>按 Def 类型（忽略大小写）列出有效 defName；mod 过滤 + limit/offset 分页（limit=0 全量）。</summary>

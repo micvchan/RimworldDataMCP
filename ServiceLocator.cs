@@ -20,6 +20,8 @@ public static class ServiceLocator
 
     public static ModCatalogService Catalog => GetRequiredService<ModCatalogService>();
 
+    public static DefCatalogService DefCatalog => GetRequiredService<DefCatalogService>();
+
     public static T GetRequiredService<T>() where T : notnull
     {
         var provider = _testProvider.Value ?? _provider

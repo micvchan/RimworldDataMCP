@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -420,6 +421,87 @@ public sealed class DefCacheStore
         }
     }
 
+    /// <summary>搜索候选 defName 数量上限（调用方在内存评分后截断到最终 limit）。</summary>
+    public const int SearchCandidateLimit = 5000;
+
+    /// <summary>
+    /// 搜索候选 defName（DISTINCT，可能超过最终 limit）：defName 前缀/包含走 defs 表 LIKE
+    /// （忽略大小写，通配符转义为字面量）；label 子串走 defs_fts（仅 FTS trigram 可用且 query.Length ≥ 3 时）。
+    /// type/mod 过滤下推 SQL（type 忽略大小写；mod 匹配 pack_id 或 content_packs.directory_name，忽略大小写）；
+    /// 两来源 UNION 后按 defs 表复核过滤。空结果返回空列表；
+    /// 缓存缺失 / 任何 SQLite 或 IO 异常返回 null（调用方回退内存路径）。
+    /// </summary>
+    public List<string>? SearchDefNames(string version, string query, string? type, string? mod, int limit = SearchCandidateLimit)
+    {
+        try
+        {
+            lock (_gate)
+            {
+                if (!File.Exists(CachePath)) return null;
+                using var conn = OpenConnection();
+                EnsureSchema(conn);
+
+                // trigram 分词下 FTS MATCH（phrase）等价于子串匹配；不满足条件时仅用 defName 来源（label 不参与）。
+                var useFts = _ftsAvailable && _ftsTrigram && query.Length >= 3;
+                var like = EscapeLikePattern(query);
+                var typeClause = string.IsNullOrWhiteSpace(type)
+                    ? string.Empty
+                    : "AND LOWER(d2.type) = LOWER($type)";
+                var modClause = string.IsNullOrWhiteSpace(mod)
+                    ? string.Empty
+                    : """
+                      AND (LOWER(d2.pack_id) = LOWER($mod) OR EXISTS (
+                          SELECT 1 FROM content_packs cp
+                          WHERE cp.version = d2.version AND cp.pack_id = d2.pack_id
+                            AND LOWER(cp.directory_name) = LOWER($mod)))
+                      """;
+                var ftsSource = useFts
+                    ? "UNION SELECT f.def_name FROM defs_fts f WHERE f.version = $version AND f.defs_fts MATCH $term"
+                    : string.Empty;
+                var sql = $"""
+                    SELECT DISTINCT x.def_name FROM (
+                        SELECT d.def_name FROM defs d
+                        WHERE d.version = $version
+                          AND (d.def_name LIKE $prefix ESCAPE '\' OR d.def_name LIKE $contains ESCAPE '\')
+                        {ftsSource}
+                    ) x
+                    WHERE EXISTS (
+                        SELECT 1 FROM defs d2
+                        WHERE d2.version = $version AND d2.def_name = x.def_name
+                        {typeClause}
+                        {modClause}
+                    )
+                    LIMIT $limit
+                    """;
+
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$version", version);
+                cmd.Parameters.AddWithValue("$prefix", like + "%");
+                cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
+                if (useFts) cmd.Parameters.AddWithValue("$term", BuildFtsTerm(query));
+                if (!string.IsNullOrWhiteSpace(type)) cmd.Parameters.AddWithValue("$type", type);
+                if (!string.IsNullOrWhiteSpace(mod)) cmd.Parameters.AddWithValue("$mod", mod);
+                cmd.Parameters.AddWithValue("$limit", limit);
+
+                var result = new List<string>();
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read()) result.Add(reader.GetString(0));
+                return result;
+            }
+        }
+        catch (SqliteException) { return null; }
+        catch (IOException) { return null; }
+    }
+
+    /// <summary>将 LIKE 通配符（\ % _）转义为字面量，保证 SQL 子串匹配与内存 Contains/StartsWith（OrdinalIgnoreCase）一致。</summary>
+    private static string EscapeLikePattern(string s)
+        => s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    /// <summary>构造 FTS5 MATCH 的 phrase 查询词（双引号包裹，内部引号翻倍），trigram 下等价于子串匹配。</summary>
+    private static string BuildFtsTerm(string query)
+        => "\"" + query.Replace("\"", "\"\"") + "\"";
+
     // ------------------------------------------------------------------
     // 内部：schema / 连接
     // ------------------------------------------------------------------
@@ -552,7 +634,7 @@ public sealed class DefCacheStore
             var hasFtsTable = false;
             using (var check = conn.CreateCommand())
             {
-                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'virtual table' AND name = 'defs_fts'";
+                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts'";
                 hasFtsTable = Convert.ToInt64(check.ExecuteScalar()) > 0;
             }
             if (!hasFtsTable)
@@ -664,7 +746,7 @@ public sealed class DefCacheStore
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'virtual table' AND name = 'defs_fts'";
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts'";
         return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
     }
 
