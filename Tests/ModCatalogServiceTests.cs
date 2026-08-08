@@ -55,6 +55,14 @@ public class ModCatalogServiceTests : IDisposable
         return modDir;
     }
 
+    /// <summary>在 mod 目录下创建占位程序集文件（相对路径如 "1.5/Assemblies/Foo.dll"）。</summary>
+    private static void WriteAsm(string modDir, string relativePath)
+    {
+        var file = Path.Combine(modDir, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "dummy");
+    }
+
     [Fact]
     public void Scan_LocalWinsOverWorkshop()
     {
@@ -155,36 +163,186 @@ public class ModCatalogServiceTests : IDisposable
     }
 
     [Fact]
-    public void GetAssemblies_FindsRootAndVersioned()
+    public void GetAssembliesForVersion_CurrentVersion_UsesVersionFolderAndRoot()
     {
-        var (service, gameDir, _) = CreateService();
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
         var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
 
-        var rootAsm = Path.Combine(modDir, "Assemblies", "Core.dll");
-        Directory.CreateDirectory(Path.GetDirectoryName(rootAsm)!);
-        File.WriteAllText(rootAsm, "dummy");
+        WriteAsm(modDir, "Assemblies/Core.dll");
+        WriteAsm(modDir, "1.5/Assemblies/Version.dll");
+        WriteAsm(modDir, "1.6/Assemblies/Future.dll");
 
-        var versionedAsm = Path.Combine(modDir, "1.5", "Assemblies", "Version.dll");
-        Directory.CreateDirectory(Path.GetDirectoryName(versionedAsm)!);
-        File.WriteAllText(versionedAsm, "dummy");
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
 
-        var resolved = service.ResolveMod("Author.ModA");
-        var assemblies = service.GetAssemblies(resolved);
-
-        Assert.Equal(2, assemblies.Count);
-        Assert.Contains(assemblies, a => a.EndsWith("Core.dll", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(assemblies, a => a.EndsWith("Version.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("current", resolution.RequestedVersion);
+        Assert.Equal("1.5", resolution.ResolvedVersion);
+        Assert.NotNull(resolution.GameVersion);
+        Assert.Equal("1.5", resolution.GameVersion.VersionStringWithoutBuild);
+        // 1.6 目录不属于当前版本实际加载范围。
+        var names = resolution.EffectiveAssemblies.Select(Path.GetFileName).ToList();
+        Assert.Equal(2, resolution.EffectiveAssemblies.Count);
+        Assert.Contains("Version.dll", names);
+        Assert.Contains("Core.dll", names);
+        Assert.DoesNotContain("Future.dll", names);
     }
 
     [Fact]
-    public void GetAssemblies_NoAssemblies_ReturnsEmpty()
+    public void GetAssembliesForVersion_FallsBackToHighestCompatibleVersion()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "1.4/Assemblies/Old.dll");
+        WriteAsm(modDir, "1.3/Assemblies/Ancient.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
+
+        // 无 1.5 目录 → 选最高 ≤ 1.5 的版本目录。
+        Assert.Equal("1.4", resolution.ResolvedVersion);
+        var names = resolution.EffectiveAssemblies.Select(Path.GetFileName).ToList();
+        Assert.Contains("Old.dll", names);
+        Assert.DoesNotContain("Ancient.dll", names);
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_AllAboveCurrent_TakesSmallest()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "1.6/Assemblies/Future.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
+
+        // 所有版本目录均高于当前版本 → 游戏兜底取最小版本目录（与 InitLoadFolders 一致）。
+        Assert.Equal("1.6", resolution.ResolvedVersion);
+        Assert.Contains("Future.dll", resolution.EffectiveAssemblies.Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_ExplicitVersionOverride()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "1.5/Assemblies/OneFive.dll");
+        WriteAsm(modDir, "1.6/Assemblies/OneSix.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), "1.6");
+
+        Assert.Equal("1.6", resolution.RequestedVersion);
+        Assert.Equal("1.6", resolution.ResolvedVersion);
+        Assert.Contains("OneSix.dll", resolution.EffectiveAssemblies.Select(Path.GetFileName));
+        Assert.DoesNotContain("OneFive.dll", resolution.EffectiveAssemblies.Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_CommonFolderIncluded()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "1.5/Assemblies/Version.dll");
+        WriteAsm(modDir, "Common/Assemblies/Shared.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
+
+        Assert.Contains("Shared.dll", resolution.EffectiveAssemblies.Select(Path.GetFileName));
+        Assert.Contains("Version.dll", resolution.EffectiveAssemblies.Select(Path.GetFileName));
+        // Common 目录出现在加载目录列表中。
+        Assert.Contains(resolution.Groups, g => g.Folder == "Common");
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_HigherPriorityFolderWins()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "Assemblies/Shared.dll");
+        WriteAsm(modDir, "1.5/Assemblies/Shared.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
+
+        // 同名相对路径：高优先级（版本目录）的 1.5/Assemblies/Shared.dll 生效。
+        Assert.Single(resolution.EffectiveAssemblies);
+        Assert.Contains(Path.Combine("1.5", "Assemblies", "Shared.dll"),
+            resolution.EffectiveAssemblies.Select(a => Path.GetRelativePath(modDir, a)));
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_GroupsInPriorityOrder()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        WriteAsm(modDir, "Assemblies/Core.dll");
+        WriteAsm(modDir, "1.5/Assemblies/Version.dll");
+        WriteAsm(modDir, "Common/Assemblies/Shared.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null);
+
+        Assert.Equal(new[] { "1.5", "Common", "root" }, resolution.Groups.Select(g => g.Folder).ToArray());
+        Assert.Equal(3, resolution.Groups.Count);
+        Assert.Single(resolution.Groups[0].Assemblies);
+        Assert.Equal("1.5", resolution.Groups[0].Path.Split(Path.DirectorySeparatorChar)[^1]);
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_NoVersionFolders_OnlyRoot()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModNoAsm", "Author.NoAsm", "No Asm");
+        WriteAsm(modDir, "Assemblies/Only.dll");
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("ModNoAsm"), null);
+
+        Assert.Null(resolution.ResolvedVersion);
+        Assert.Single(resolution.Groups);
+        Assert.Equal("root", resolution.Groups[0].Folder);
+        Assert.Single(resolution.EffectiveAssemblies);
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_NoAssemblies_ReturnsEmpty()
     {
         var (service, gameDir, _) = CreateService();
         var modDir = WriteMod(_temp, gameDir, "ModNoAsm", "Author.NoAsm", "No Asm");
         Directory.CreateDirectory(Path.Combine(modDir, "1.5", "Defs"));
 
-        var assemblies = service.GetAssemblies(service.ResolveMod("ModNoAsm"));
-        Assert.Empty(assemblies);
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("ModNoAsm"), null);
+
+        Assert.Empty(resolution.EffectiveAssemblies);
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_InvalidVersion_Throws()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), "abc"));
+        Assert.Equal("invalid_version", ex.Code);
+        Assert.NotEmpty(ex.Hints);
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_NoGameVersion_Throws()
+    {
+        var gameDir = _temp.CreateDir("game-only");
+        _temp.CreateDir("game-only", "RimWorldWin64_Data"); // 有效游戏目录（*_Data）但无 Version.txt
+        WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var service = new ModCatalogService(new RimworldLocator(options));
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.GetAssembliesForVersion(service.ResolveMod("Author.ModA"), null));
+        Assert.Equal("game_version_unknown", ex.Code);
     }
 
     [Fact]

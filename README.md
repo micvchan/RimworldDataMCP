@@ -22,7 +22,8 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 - **全量 mod 扫描**：扫描本地与创意工坊中所有含 `About/About.xml` 的 mod，解析 `packageId`、`name`，并读取 `About/PublishedFileId.txt` 得到创意工坊 id。
 - **去重规则**：同一包名同时存在于本地与创意工坊时，**本地优先**；去重后仍重复的包名会被报告，查询时返回 `ambiguous_mod` 并建议改用目录名。
 - **激活状态**：读取用户数据目录 `Config/ModsConfig.xml` 的 `activeMods`（无用户数据目录时回退游戏目录 `Config/ModsConfig.xml`），`list_mods` 默认只显示已激活 mod。
-- **程序集发现**：递归查找 mod 内所有 `Assemblies` 目录（含 `1.4`、`1.5`、`1.6` 等版本目录）下的 `*.dll`。
+- **游戏版本**：解析游戏目录 `Version.txt`（如 `1.6.4871 rev590`），`get_game_info` 返回完整版本信息，作为 mod 版本目录解析依据。
+- **按版本加载程序集**：复刻游戏 `ModContentPack.InitLoadFolders` 的目录选择逻辑（版本目录 > `Common` > 根目录），`get_mod_assemblies` 默认返回当前游戏版本实际会加载的程序集，支持 `version` 指定其他版本、`groupByVersion=true` 按加载目录分组。
 
 ## 快速开始
 
@@ -123,7 +124,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 ### `get_game_info`
 
-返回游戏目录与 assemblyFile 等，可直接传给 DecompilerServer `load_assembly(gameDir, assemblyFile)`。
+返回游戏目录、assemblyFile 与当前游戏版本（解析自游戏目录 `Version.txt`）等，可直接传给 DecompilerServer `load_assembly(gameDir, assemblyFile)`。
 
 ```json
 { "status": "ok", "data": {
@@ -131,10 +132,17 @@ dotnet build RimworldDataServer.slnx -c Release
   "assemblyFile": "Assembly-CSharp.dll",
   "managedDir": "D:\\SteamLibrary\\steamapps\\common\\RimWorld\\RimWorldWin64_Data\\Managed",
   "workshopDir": "D:\\SteamLibrary\\steamapps\\workshop\\content\\294100",
-  "detectionSource": "steam-registry" } }
+  "detectionSource": "steam-registry",
+  "gameVersion": {
+    "versionString": "1.6.4871",
+    "versionStringWithRev": "1.6.4871 rev590",
+    "versionStringWithoutBuild": "1.6",
+    "major": 1, "minor": 6, "build": 4871, "revision": 590,
+    "sourceFile": "D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Version.txt" } } }
 ```
 
 `detectionSource` 取值：`command-line-arg`、`steam-root-override`、`steam-registry`、`default-path`。
+`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build][ revN]`）；`build`/`revision` 缺失时对应字段为 `null`，文件缺失或无法解析时整个 `gameVersion` 为 `null`。
 
 ### `get_user_data_dir`
 
@@ -152,16 +160,45 @@ dotnet build RimworldDataServer.slnx -c Release
 
 ### `get_mod_assemblies`
 
-按 mod 的包名（packageId）或目录名解析 mod，返回其中所有程序集的绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。
+按 mod 的包名（packageId）或目录名解析 mod，返回该 mod 在指定游戏版本下**实际会加载**的程序集（`*.dll`）绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。默认按当前游戏版本（`Version.txt`）解析；`version` 可指定其他版本，`groupByVersion=true` 可按加载目录分组。
 
 ```json
 // get_mod_assemblies({ "mod": "brrainz.achtung" })
 { "status": "ok", "data": {
   "mod": { "packageId": "brrainz.achtung", "name": "Achtung!", "directoryName": "730936602",
            "source": "Workshop", "path": "D:\\...\\730936602" },
+  "gameVersion": { "versionString": "1.6.4871", "versionStringWithRev": "1.6.4871 rev590",
+                   "versionStringWithoutBuild": "1.6", "major": 1, "minor": 6, "build": 4871, "revision": 590 },
+  "requestedVersion": "current",
+  "resolvedVersion": "1.6",
   "assemblies": ["D:\\...\\730936602\\1.6\\Assemblies\\Achtung.dll", "..."],
   "count": 19 } }
 ```
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `mod` | — | mod 的包名（packageId）或目录名（必填） |
+| `version` | `current` | 解析目标版本，如 `"1.6"`、`"1.5"`；省略或 `"current"` 时使用游戏当前版本（`Version.txt`） |
+| `groupByVersion` | `false` | `true` 时额外返回 `groups`：按加载目录分组（每组 `folder`、`path`、`assemblies`、`count`），顺序为优先级从高到低 |
+
+`groups` 示例（`groupByVersion=true` 时返回，`folder` 取值为版本目录名 / `Common` / `root`）：
+
+```json
+"groups": [
+  { "folder": "1.6", "path": "D:\\...\\730936602\\1.6", "assemblies": ["D:\\...\\1.6\\Assemblies\\Achtung.dll"], "count": 1 },
+  { "folder": "Common", "path": "D:\\...\\730936602\\Common", "assemblies": [], "count": 0 },
+  { "folder": "root", "path": "D:\\...\\730936602", "assemblies": ["D:\\...\\Assemblies\\Other.dll"], "count": 1 }
+]
+```
+
+**版本目录解析规则**（复刻游戏 `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`，完整推导见 [docs/mod-version-loading.md](docs/mod-version-loading.md)）：
+
+1. 版本目录：优先 `<mod根>/<major>.<minor>`（如 `1.6`）精确匹配；不存在时扫描所有 `major.minor` 形式的子目录，选**最高且 ≤ 目标版本**者；全部高于目标版本时取最小（游戏兜底行为）。
+2. `Common` 共享目录：存在则加载。
+3. 根目录：始终加载（优先级最低）。
+4. 程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径**高优先级目录优先**（与游戏一致）。
 
 错误码：
 
@@ -169,6 +206,8 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|
 | `mod_not_found` | 包名/目录名均无匹配（hints 给出相近候选） |
 | `ambiguous_mod` | 传入的包名存在重复，details 列出冲突 mod 并建议改用目录名 |
+| `invalid_version` | `version` 参数不是 `major.minor` 形式 |
+| `game_version_unknown` | 未传 `version` 且无法解析游戏当前版本（`Version.txt` 缺失/无效） |
 | `rimworld_not_found` | 无法定位游戏目录 |
 
 ## 行为说明
@@ -177,7 +216,8 @@ dotnet build RimworldDataServer.slnx -c Release
 - **用户数据目录**：按平台自动定位（Windows `AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios` 等）；激活 mod 列表读取其中 `Config/ModsConfig.xml`，该文件不存在时回退游戏目录 `Config/ModsConfig.xml`，仍不存在则激活状态未知。
 - **去重键**：`packageId ?? 目录名`（忽略大小写）。同一键本地条目覆盖创意工坊条目；去重后仍有重复的键记入 `duplicates`，按该包名查询返回 `ambiguous_mod`。
 - **WorkshopId**：取自 mod 的 `About/PublishedFileId.txt` 中的数字；文件缺失或内容非数字时为 `null`。
-- **程序集发现**：递归枚举 mod 下所有名为 `Assemblies` 的目录（根级、`1.x` 版本目录、`Common` 等）并收集 `*.dll`，去重排序返回绝对路径。
+- **游戏版本**：解析 `<游戏目录>/Version.txt` 的首个非空行（格式 `major.minor[.build][ revN]`，如 `1.6.4871 rev590`），得到 `versionString` / `versionStringWithRev` / `versionStringWithoutBuild`（即版本目录名 `major.minor`）。文件缺失或无法解析时 `gameVersion` 为 `null`。
+- **按版本解析程序集**：`get_mod_assemblies` 复刻游戏加载逻辑——加载目录按优先级「版本目录 > Common > 根目录」；版本目录精确匹配 `<mod根>/major.minor`，否则取最高 ≤ 目标版本者，全高于目标时取最小；程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径高优先级目录优先。
 
 ## 开发
 
@@ -186,7 +226,7 @@ dotnet build RimworldDataServer.slnx -c Release
 dotnet test RimworldDataServer.slnx -c Release
 ```
 
-测试覆盖：目录定位（含显式参数优先）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、程序集发现、工具层 JSON 输出。
+测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、按版本解析程序集（版本目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、工具层 JSON 输出。
 
 ## 后续规划
 

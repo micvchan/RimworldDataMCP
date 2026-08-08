@@ -137,4 +137,81 @@ public class RimworldLocatorTests : IDisposable
         Assert.Equal(@"D:\Steam\workshop", options.WorkshopDir);
         Assert.Equal(@"D:\Steam", options.SteamRootOverride);
     }
+
+    [Fact]
+    public void ReadGameVersion_ParsesFullVersion()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.6.4871 rev590");
+
+        var version = RimworldLocator.ReadGameVersion(gameDir);
+
+        Assert.NotNull(version);
+        Assert.Equal("1.6.4871", version.VersionString);
+        Assert.Equal("1.6.4871 rev590", version.VersionStringWithRev);
+        Assert.Equal("1.6", version.VersionStringWithoutBuild);
+        Assert.Equal(1, version.Major);
+        Assert.Equal(6, version.Minor);
+        Assert.Equal(4871, version.Build);
+        Assert.Equal(590, version.Revision);
+        Assert.Equal(Path.Combine(gameDir, "Version.txt"), version.SourceFile);
+    }
+
+    [Fact]
+    public void ReadGameVersion_ParsesWithoutBuildOrRev()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5");
+
+        var version = RimworldLocator.ReadGameVersion(gameDir);
+
+        Assert.NotNull(version);
+        Assert.Equal("1.5", version.VersionString);
+        Assert.Equal("1.5", version.VersionStringWithRev);
+        Assert.Equal("1.5", version.VersionStringWithoutBuild);
+        Assert.Null(version.Build);
+        Assert.Null(version.Revision);
+    }
+
+    [Fact]
+    public void ReadGameVersion_SkipsBlankLines()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "\r\n\n1.4.3271 rev751\r\n");
+
+        var version = RimworldLocator.ReadGameVersion(gameDir);
+
+        Assert.NotNull(version);
+        Assert.Equal("1.4.3271", version.VersionString);
+        Assert.Equal(4, version.Minor);
+    }
+
+    [Fact]
+    public void ReadGameVersion_MissingFile_ReturnsNull()
+    {
+        var gameDir = _temp.CreateDir("game");
+        Assert.Null(RimworldLocator.ReadGameVersion(gameDir));
+    }
+
+    [Fact]
+    public void ReadGameVersion_InvalidContent_ReturnsNull()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "not-a-version");
+        Assert.Null(RimworldLocator.ReadGameVersion(gameDir));
+    }
+
+    [Fact]
+    public void Locate_IncludesParsedGameVersion()
+    {
+        var steamRoot = _temp.CreateDir("steam");
+        var gameDir = _temp.CreateDir("steam", "steamapps", "common", "RimWorld");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.6.4871 rev590");
+
+        var install = new RimworldLocator(new RimworldLocatorOptions { SteamRootOverride = steamRoot }).Locate();
+
+        Assert.NotNull(install.Version);
+        Assert.Equal("1.6", install.Version.VersionStringWithoutBuild);
+        Assert.Equal(6, install.Version.Minor);
+    }
 }

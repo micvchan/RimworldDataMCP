@@ -213,4 +213,94 @@ public class ToolsTests : IDisposable
         Assert.Equal("error", root.GetProperty("status").GetString());
         Assert.Equal("invalid_regex", root.GetProperty("error").GetProperty("code").GetString());
     }
+
+    [Fact]
+    public void GetGameInfo_IncludesGameVersion()
+    {
+        var json = GetGameInfoTool.GetGameInfo();
+        using var doc = JsonDocument.Parse(json);
+
+        var data = doc.RootElement.GetProperty("data");
+        var version = data.GetProperty("gameVersion");
+        Assert.Equal("1.5.4104", version.GetProperty("versionString").GetString());
+        Assert.Equal("1.5", version.GetProperty("versionStringWithoutBuild").GetString());
+        Assert.Equal(1, version.GetProperty("major").GetInt32());
+        Assert.Equal(5, version.GetProperty("minor").GetInt32());
+        Assert.Equal(4104, version.GetProperty("build").GetInt32());
+        Assert.True(version.TryGetProperty("sourceFile", out _));
+    }
+
+    [Fact]
+    public void GetModAssemblies_CurrentVersionAndGroups()
+    {
+        var gameDir = _temp.CreateDir("game3");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        WriteMod(gameDir, "ModC", "Author.C", "Mod C");
+        foreach (var rel in new[] { "Assemblies/Core.dll", "1.5/Assemblies/OneFive.dll", "1.6/Assemblies/OneSix.dll", "Common/Assemblies/Shared.dll" })
+        {
+            var file = Path.Combine(gameDir, "Mods", "ModC", rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "");
+        }
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UserDataDirOverride = Path.Combine(_temp.Path, "no-user-data"),
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var services = new ServiceCollection();
+        services.AddSingleton(options);
+        services.AddSingleton<RimworldLocator>();
+        services.AddSingleton<ModCatalogService>();
+        using var provider = services.BuildServiceProvider();
+        ServiceLocator.SetTestProvider(provider);
+        try
+        {
+            // 默认：按当前版本 1.5 解析 → 1.5 + Common + root，排除 1.6。
+            var json = GetModAssembliesTool.GetModAssemblies("ModC");
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+            var data = doc.RootElement.GetProperty("data");
+            Assert.Equal("current", data.GetProperty("requestedVersion").GetString());
+            Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
+            Assert.Equal("1.5.4104", data.GetProperty("gameVersion").GetProperty("versionString").GetString());
+            Assert.Equal(3, data.GetProperty("count").GetInt32());
+            var names = data.GetProperty("assemblies").EnumerateArray()
+                .Select(e => Path.GetFileName(e.GetString()!)).OrderBy(x => x).ToList();
+            Assert.Equal(new[] { "Core.dll", "OneFive.dll", "Shared.dll" }, names);
+
+            // groupByVersion=true → 按加载目录分组（优先级：版本目录 > Common > 根目录）。
+            var grouped = GetModAssembliesTool.GetModAssemblies("ModC", groupByVersion: true);
+            using var gdoc = JsonDocument.Parse(grouped);
+            var gdata = gdoc.RootElement.GetProperty("data");
+            var folders = gdata.GetProperty("groups").EnumerateArray()
+                .Select(e => e.GetProperty("folder").GetString()).ToList();
+            Assert.Equal(new[] { "1.5", "Common", "root" }, folders);
+            Assert.Equal(1, gdata.GetProperty("groups")[0].GetProperty("count").GetInt32());
+            Assert.Equal(3, gdata.GetProperty("count").GetInt32());
+
+            // 显式指定版本 1.6 → 1.6 + Common + root，排除 1.5。
+            var explicitJson = GetModAssembliesTool.GetModAssemblies("ModC", version: "1.6");
+            using var edoc = JsonDocument.Parse(explicitJson);
+            var edata = edoc.RootElement.GetProperty("data");
+            Assert.Equal("1.6", edata.GetProperty("requestedVersion").GetString());
+            Assert.Equal("1.6", edata.GetProperty("resolvedVersion").GetString());
+            Assert.Equal(3, edata.GetProperty("count").GetInt32());
+            var explicitNames = edata.GetProperty("assemblies").EnumerateArray()
+                .Select(e => Path.GetFileName(e.GetString()!)).OrderBy(x => x).ToList();
+            Assert.Equal(new[] { "Core.dll", "OneSix.dll", "Shared.dll" }, explicitNames);
+
+            // 非法版本 → invalid_version。
+            var invalid = GetModAssembliesTool.GetModAssemblies("ModC", version: "abc");
+            using var idoc = JsonDocument.Parse(invalid);
+            Assert.Equal("error", idoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("invalid_version", idoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        finally
+        {
+            ServiceLocator.SetTestProvider(_provider);
+        }
+    }
 }

@@ -7,17 +7,20 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetModAssembliesTool
 {
-    [McpServerTool, Description("根据 mod 的包名（packageId）或目录名，获取该 mod 内所有程序集（Assemblies 目录下的 *.dll）的绝对路径列表，供 DecompilerServer 的 load_assembly(assemblyPath) 使用。")]
-    public static string GetModAssemblies([Description("mod 的包名（packageId）或目录名（directoryName），例如 \"ludeon.rimworld\" 或 \"brrainz.harmony\"。")] string mod)
+    [McpServerTool, Description("根据 mod 的包名（packageId）或目录名，获取该 mod 在当前游戏版本下实际会加载的程序集（*.dll）绝对路径列表，供 DecompilerServer 的 load_assembly(assemblyPath) 使用。默认按游戏目录 Version.txt 的当前版本解析版本目录（优先级：版本目录 > Common > 根目录）；version 可指定其他版本，groupByVersion=true 可按加载目录分组返回。")]
+    public static string GetModAssemblies(
+        [Description("mod 的包名（packageId）或目录名（directoryName），例如 \"ludeon.rimworld\" 或 \"brrainz.harmony\"。")] string mod,
+        [Description("要解析的游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本（Version.txt）。")] string? version = null,
+        [Description("是否按加载目录分组返回（groups：版本目录 / Common / 根目录，每组的 folder、path、assemblies）。默认 false：仅返回合并去重后的有效程序集列表。")] bool groupByVersion = false)
     {
-        return ResponseFormatter.TryExecute(() =>
+        return ResponseFormatter.TryExecute<object>(() =>
         {
             if (string.IsNullOrWhiteSpace(mod))
                 throw new ArgumentException("参数 mod 不能为空，请传入 mod 的包名或目录名。");
 
             var catalog = ServiceLocator.Catalog;
             var record = catalog.ResolveMod(mod.Trim());
-            var assemblies = catalog.GetAssemblies(record);
+            var resolution = catalog.GetAssembliesForVersion(record, version);
 
             return new
             {
@@ -29,8 +32,20 @@ public static class GetModAssembliesTool
                     source = record.Source,
                     path = record.ModPath
                 },
-                assemblies,
-                count = assemblies.Count
+                gameVersion = resolution.GameVersion,
+                requestedVersion = resolution.RequestedVersion,
+                resolvedVersion = resolution.ResolvedVersion,
+                assemblies = resolution.EffectiveAssemblies,
+                count = resolution.EffectiveAssemblies.Count,
+                groups = groupByVersion
+                    ? resolution.Groups.Select(g => new
+                    {
+                        folder = g.Folder,
+                        path = g.Path,
+                        assemblies = g.Assemblies,
+                        count = g.Assemblies.Count
+                    })
+                    : null
             };
         });
     }

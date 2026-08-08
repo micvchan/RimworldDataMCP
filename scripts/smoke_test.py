@@ -240,6 +240,11 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     check(same_path(data["managedDir"], str(mock.game_dir / "RimWorldWin64_Data" / "Managed")), "managedDir 路径不正确")
     check(same_path(data["workshopDir"], str(mock.workshop_dir)), "workshopDir 应等于伪造的创意工坊目录")
     check(data["detectionSource"] == "command-line-arg", "detectionSource 应为 command-line-arg")
+    gv = data["gameVersion"]
+    check(gv["versionString"] == "1.5.4104", "gameVersion.versionString 应为 1.5.4104")
+    check(gv["versionStringWithRev"] == "1.5.4104", "gameVersion.versionStringWithRev 不正确")
+    check(gv["versionStringWithoutBuild"] == "1.5", "gameVersion.versionStringWithoutBuild 应为 1.5")
+    check(gv["major"] == 1 and gv["minor"] == 5, "gameVersion.major/minor 不正确")
     print("[ok] get_game_info")
 
     # --- get_user_data_dir ----------------------------------------------
@@ -300,11 +305,26 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA"})
     data = payload["data"]
     check(data["mod"]["directoryName"] == "ModA", "应按目录名解析 ModA")
-    check(data["count"] == 2, "ModA 应发现 2 个程序集")
+    check(data["requestedVersion"] == "current", "默认应使用当前游戏版本")
+    check(data["resolvedVersion"] == "1.6", "无 ≤1.5 的版本目录时应兜底取最小版本目录 1.6")
+    check(data["gameVersion"]["versionString"] == "1.5.4104", "应返回当前游戏版本信息")
+    check(data["count"] == 2, "ModA 当前版本应发现 2 个程序集")
     names = {Path(a).name for a in data["assemblies"]}
     check(names == {"ModA.dll", "ModA.Core.dll"}, f"程序集集合不正确: {names}")
     check(all(Path(a).is_absolute() for a in data["assemblies"]), "程序集路径应为绝对路径")
-    print("[ok] get_mod_assemblies")
+    print("[ok] get_mod_assemblies（默认按当前版本解析）")
+
+    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA", "groupByVersion": True})
+    data = payload["data"]
+    groups = [g["folder"] for g in data["groups"]]
+    check(groups == ["1.6", "root"], f"分组顺序应为 [1.6, root]，实际: {groups}")
+    check(data["count"] == sum(g["count"] for g in data["groups"]), "分组 count 之和应等于总 count")
+    print("[ok] get_mod_assemblies（groupByVersion=true 分组）")
+
+    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA", "version": "1.6"})
+    data = payload["data"]
+    check(data["requestedVersion"] == "1.6" and data["resolvedVersion"] == "1.6", "显式 version=1.6 应解析为 1.6")
+    print("[ok] get_mod_assemblies（version 参数指定版本）")
 
     payload = call_tool(client, "get_mod_assemblies", {"mod": "does_not_exist"})
     check(payload["status"] == "error", "不存在的 mod 应返回 error")

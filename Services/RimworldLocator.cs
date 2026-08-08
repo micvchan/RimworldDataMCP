@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace RimworldDataServer.Services;
@@ -153,7 +154,61 @@ public class RimworldLocator
             WorkshopDir = workshopDir,
             ManagedDir = FindManagedDir(gameDir),
             AssemblyFile = DefaultAssemblyFile,
-            DetectionSource = sources.FirstOrDefault() ?? "unknown"
+            DetectionSource = sources.FirstOrDefault() ?? "unknown",
+            Version = ReadGameVersion(gameDir)
+        };
+    }
+
+    /// <summary>
+    /// 解析 &lt;gameDir&gt;/Version.txt 得到当前游戏版本（如 "1.6.4871 rev590"）。
+    /// 文件缺失、读取失败或内容无法解析时返回 null。
+    /// </summary>
+    public static GameVersion? ReadGameVersion(string gameDir)
+    {
+        var path = Path.Combine(gameDir, "Version.txt");
+        try
+        {
+            if (!File.Exists(path)) return null;
+            foreach (var rawLine in File.ReadLines(path))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+                return ParseVersionLine(line, path);
+            }
+            return null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>解析形如 "major.minor[.build][ revN]" 的版本行；不匹配时返回 null。</summary>
+    private static GameVersion? ParseVersionLine(string line, string path)
+    {
+        var m = Regex.Match(line, @"^(\d+)\.(\d+)(?:\.(\d+))?(?:\s+rev(\d+))?", RegexOptions.CultureInvariant);
+        if (!m.Success) return null;
+
+        var major = int.Parse(m.Groups[1].Value);
+        var minor = int.Parse(m.Groups[2].Value);
+        int? build = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : null;
+        int? revision = m.Groups[4].Success ? int.Parse(m.Groups[4].Value) : null;
+
+        var versionString = build.HasValue ? $"{major}.{minor}.{build}" : $"{major}.{minor}";
+        return new GameVersion
+        {
+            VersionString = versionString,
+            VersionStringWithRev = revision.HasValue ? $"{versionString} rev{revision}" : versionString,
+            VersionStringWithoutBuild = $"{major}.{minor}",
+            Major = major,
+            Minor = minor,
+            Build = build,
+            Revision = revision,
+            SourceFile = path
         };
     }
 
