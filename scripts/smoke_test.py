@@ -46,6 +46,11 @@ EXPECTED_TOOLS = [
     "list_mods",
     "search_mods",
     "get_mod_assemblies",
+    "initialize_def_database",
+    "get_def_data",
+    "get_def_patches",
+    "search_defs",
+    "list_defs_by_type",
 ]
 
 # 伪造目录下的预期 mod（本地优先去重后按 Source -> DirectoryName 排序）。
@@ -185,6 +190,63 @@ class MockRimworld:
         )
         self._write(g / "Mods" / "ModLF" / "Fifteens" / "Assemblies" / "LF15.dll", b"")
         self._write(g / "Mods" / "ModLF" / "Shared" / "Assemblies" / "LFShared.dll", b"")
+        # --- 阶段二：Def 数据库数据 -------------------------------------------------
+        # 游戏内容包 Core（About + Defs + Patches）：模板 BaseMeleeWeapon（Name/label/statBases）
+        # + 2 个 ThingDef（MeleeWeapon_Knife / MeleeWeapon_Sword），statBases 供继承合并断言。
+        self._write(g / "Data" / "Core" / "About" / "About.xml", self._about("Core", "ludeon.rimworld"))
+        self._write(
+            g / "Data" / "Core" / "Defs" / "ThingDefs_Weapons.xml",
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<Defs>\n"
+            '  <ThingDef Name="BaseMeleeWeapon" Abstract="True">\n'
+            "    <label>melee weapon</label>\n"
+            "    <statBases>\n"
+            "      <MoveSpeed>5</MoveSpeed>\n"
+            "    </statBases>\n"
+            "  </ThingDef>\n"
+            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Knife">\n'
+            "    <label>knife</label>\n"
+            "  </ThingDef>\n"
+            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Sword">\n'
+            "    <label>sword</label>\n"
+            "    <statBases>\n"
+            "      <MoveSpeed>4</MoveSpeed>\n"
+            "    </statBases>\n"
+            "  </ThingDef>\n"
+            "</Defs>\n",
+        )
+        # 游戏内容包 Core 的补丁：一个 defName 级（xpath 含 defName="MeleeWeapon_Knife" 谓词）
+        # + 一个类型级（Defs/ThingDef，无 defName 谓词）。
+        self._write(
+            g / "Data" / "Core" / "Patches" / "CorePatch.xml",
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<Patch>\n"
+            '  <Operation Class="PatchOperationAdd">\n'
+            '    <xpath>/Defs/ThingDef[defName="MeleeWeapon_Knife"]/statBases</xpath>\n'
+            "    <value>\n"
+            "      <MeleeWeaponCooldownTime>1.1</MeleeWeaponCooldownTime>\n"
+            "    </value>\n"
+            "  </Operation>\n"
+            '  <Operation Class="PatchOperationAdd">\n'
+            "    <xpath>/Defs/ThingDef</xpath>\n"
+            "    <value>\n"
+            "      <description>patched by core</description>\n"
+            "    </value>\n"
+            "  </Operation>\n"
+            "</Patch>\n",
+        )
+        # 本地 mod ModA 的 Defs 覆盖：同名 defName "MeleeWeapon_Knife"（label "knife mk2"）。
+        # 说明：ModsConfig 加载顺序中 Author.A 在 ludeon.rimworld 之后（或本机真实 ModsConfig
+        # 未列出 Author.A 时作为未激活 mod 追加到队尾），loadOrder 均大于 Core → ModA 覆盖 Core。
+        self._write(
+            g / "Mods" / "ModA" / "Defs" / "Override.xml",
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<Defs>\n"
+            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Knife">\n'
+            "    <label>knife mk2</label>\n"
+            "  </ThingDef>\n"
+            "</Defs>\n",
+        )
         # 创意工坊 mod（带 PublishedFileId.txt 与版本目录程序集）。
         w = self.workshop_dir / "730936602"
         self._write(w / "About" / "About.xml", self._about("Achtung!", "brrainz.achtung"))
@@ -192,12 +254,17 @@ class MockRimworld:
         self._write(w / "1.5" / "Assemblies" / "Achtung.dll", b"")
 
 
-def start_server(exe_path: Path, game_dir: Path, workshop_dir: Path) -> tuple[subprocess.Popen, list[str]]:
+def start_server(
+    exe_path: Path, game_dir: Path, workshop_dir: Path, cache_dir: Path | None = None
+) -> tuple[subprocess.Popen, list[str]]:
     cmd = [
         str(exe_path),
         "--game-dir", str(game_dir),
         "--workshop-dir", str(workshop_dir),
     ]
+    if cache_dir is not None:
+        # 隔离 Def 数据库缓存，避免污染真实 %LOCALAPPDATA%\RimworldDataServer\DefDbCache。
+        cmd += ["--def-db-cache-dir", str(cache_dir)]
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.PIPE,
@@ -355,6 +422,167 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     print("[ok] get_mod_assemblies（mod_not_found 错误路径）")
 
 
+def mcp_handshake(client: McpClient) -> None:
+    """MCP initialize + initialized 通知（tools/list 已由 run_smoke 覆盖断言）。"""
+    result = client.request(
+        "initialize",
+        {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "rimworld-data-smoke", "version": "1.0.0"},
+        },
+    )
+    check(result.get("capabilities", {}).get("tools") is not None, "initialize 应声明 tools 能力")
+    client.notify("notifications/initialized")
+
+
+def run_def_db_smoke(client: McpClient) -> None:
+    """阶段二：Def 数据数据库 5 个新工具的冒烟断言。
+
+    说明：本机若存在真实用户数据目录的 ModsConfig.xml，其优先级高于伪造目录的配置，
+    伪造 mod（Author.A 等）不在真实激活列表时属未激活 mod。为保证确定性，阶段二
+    初始化统一用 includeInactive=true（未列入的 mod 追加到加载顺序队尾，loadOrder
+    仍在 Core 之后，与「ModsConfig 中 Author.A 排在 ludeon.rimworld 后」等价），
+    使「后加载覆盖前加载」断言在任意宿主机上都成立。
+    """
+    print("--- 阶段二：Def 数据数据库 ---")
+
+    # initialize_def_database：首次 full → 再次 cache-hit。
+    payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+    check(payload["status"] == "ok", "initialize_def_database 应成功")
+    data = payload["data"]
+    check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
+    check(data["contentPackCounts"]["game"] >= 1, f"contentPackCounts.game 应 >= 1，实际: {data['contentPackCounts']}")
+    check(data["defCount"] > 0, f"defCount 应 > 0，实际: {data['defCount']}")
+    check(bool(data["cachePath"]), "cachePath 不应为空")
+    check(isinstance(data["activeModsKnown"], bool), "activeModsKnown 应为布尔值")
+    print("[ok] initialize_def_database（首次 full）")
+
+    payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+    data = payload["data"]
+    check(data["updateMode"] == "cache-hit", f"再次初始化应为 cache-hit，实际: {data['updateMode']}")
+    print("[ok] initialize_def_database（再次 cache-hit）")
+
+    # get_def_data(defName)：ModA 覆盖 Core → label "knife mk2"，父链/深度/来源/补丁数，
+    # xml 含从模板继承的 statBases（继承合并）与 ModA 的 label。
+    payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
+    check(payload["status"] == "ok", "get_def_data(defName) 应成功")
+    data = payload["data"]
+    check(data["label"] == "knife mk2", f"label 应为 ModA 覆盖后的 'knife mk2'，实际: {data['label']!r}")
+    check(data["parentName"] == "BaseMeleeWeapon", f"parentName 应为 BaseMeleeWeapon，实际: {data['parentName']!r}")
+    check("BaseMeleeWeapon" in data["parentChain"], f"parentChain 应含 BaseMeleeWeapon，实际: {data['parentChain']}")
+    check(data["inheritanceDepth"] >= 1, f"inheritanceDepth 应 >= 1，实际: {data['inheritanceDepth']}")
+    check(data["mod"]["packageId"] == "Author.A", f"来源 packageId 应为 Author.A，实际: {data['mod']['packageId']}")
+    check(data["patchCount"] >= 1, f"patchCount 应 >= 1，实际: {data['patchCount']}")
+    xml = data["xml"] or ""
+    check("MeleeWeapon_Knife" in xml, "xml 应含 MeleeWeapon_Knife")
+    check("MoveSpeed" in xml, "xml 应含从模板继承的 statBases/MoveSpeed（继承合并）")
+    check("knife mk2" in xml, "xml 应含 ModA 覆盖后的 label")
+    print("[ok] get_def_data(defName=MeleeWeapon_Knife)（继承合并 + ModA 覆盖）")
+
+    # get_def_data(name)：模板原始（未继承）XML。
+    payload = call_tool(client, "get_def_data", {"name": "BaseMeleeWeapon"})
+    check(payload["status"] == "ok", "get_def_data(name) 应成功")
+    data = payload["data"]
+    check(data["count"] >= 1, f"模板 count 应 >= 1，实际: {data['count']}")
+    t = data["templates"][0]
+    check("BaseMeleeWeapon" in (t["xml"] or ""), "模板 xml 应为原始（未继承）XML")
+    print("[ok] get_def_data(name=BaseMeleeWeapon)（模板原始 XML）")
+
+    # get_def_data 错误路径。
+    payload = call_tool(client, "get_def_data", {"defName": "Nope_Nope"})
+    check(payload["status"] == "error", "不存在的 defName 应返回 error")
+    check(payload["error"]["code"] == "def_not_found", f"错误码应为 def_not_found，实际: {payload['error']['code']}")
+    print("[ok] get_def_data（def_not_found 错误路径）")
+
+    # get_def_patches：defName 级命中在前；includeTypeLevel=true 时含类型级补丁。
+    payload = call_tool(client, "get_def_patches", {"defName": "MeleeWeapon_Knife"})
+    check(payload["status"] == "ok", "get_def_patches 应成功")
+    data = payload["data"]
+    check(data["total"] >= 1, f"total 应 >= 1，实际: {data['total']}")
+    check(data["patches"][0]["matchLevel"] == "defName", f"patches[0].matchLevel 应为 defName，实际: {data['patches'][0]['matchLevel']}")
+    print("[ok] get_def_patches（defName 级）")
+
+    payload = call_tool(client, "get_def_patches", {"defName": "MeleeWeapon_Knife", "includeTypeLevel": True})
+    data = payload["data"]
+    check(data["typeLevelCount"] >= 1, f"includeTypeLevel=true 时 typeLevelCount 应 >= 1，实际: {data['typeLevelCount']}")
+    print("[ok] get_def_patches（includeTypeLevel=true）")
+
+    # search_defs：命中 MeleeWeapon_Knife；无效正则 → invalid_regex。
+    payload = call_tool(client, "search_defs", {"query": "knife"})
+    check(payload["status"] == "ok", "search_defs 应成功")
+    data = payload["data"]
+    check(data["totalMatches"] >= 1, f"搜索 knife 应命中 >= 1，实际: {data['totalMatches']}")
+    knife = next((r for r in data["results"] if r["defName"] == "MeleeWeapon_Knife"), None)
+    check(knife is not None, "results 应包含 MeleeWeapon_Knife")
+    check(knife["matchScore"] >= 30, f"matchScore 应合理（>=30），实际: {knife['matchScore']}")
+    print("[ok] search_defs(query=knife)")
+
+    payload = call_tool(client, "search_defs", {"query": "[", "regex": True})
+    check(payload["status"] == "error", "无效正则应返回 error")
+    check(payload["error"]["code"] == "invalid_regex", f"错误码应为 invalid_regex，实际: {payload['error']['code']}")
+    print("[ok] search_defs（invalid_regex 错误路径）")
+
+    # list_defs_by_type：ThingDef 含 MeleeWeapon_Knife。
+    payload = call_tool(client, "list_defs_by_type", {"type": "ThingDef"})
+    check(payload["status"] == "ok", "list_defs_by_type 应成功")
+    data = payload["data"]
+    check(data["total"] >= 1, f"ThingDef total 应 >= 1，实际: {data['total']}")
+    check("MeleeWeapon_Knife" in data["defNames"], f"defNames 应包含 MeleeWeapon_Knife，实际: {data['defNames']}")
+    print("[ok] list_defs_by_type(type=ThingDef)")
+
+
+def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path) -> None:
+    """阶段二增量冒烟：修改 ModA 的 Override.xml 后重启服务（复用同一缓存目录），
+    initialize_def_database 应报告 updateMode=incremental 且 changedFiles 含 Override.xml。"""
+    print("--- 阶段二：增量冒烟 ---")
+    override = mock.game_dir / "Mods" / "ModA" / "Defs" / "Override.xml"
+    old_text = override.read_text(encoding="utf-8")
+    # 改内容（label），文件长度与 mtime 变化 → 触发文件级指纹 diff。
+    override.write_text(old_text.replace("knife mk2", "knife mk3"), encoding="utf-8")
+
+    proc = None
+    stderr_lines: list[str] = []
+    try:
+        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir)
+        client = McpClient(proc)
+        mcp_handshake(client)
+
+        payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+        check(payload["status"] == "ok", "增量初始化应成功")
+        data = payload["data"]
+        check(data["updateMode"] == "incremental", f"修改 XML 后应为 incremental，实际: {data['updateMode']}")
+        check(
+            data["changedFiles"] and any(f.endswith("Override.xml") for f in data["changedFiles"]),
+            f"changedFiles 应含 Override.xml 相对路径，实际: {data['changedFiles']}",
+        )
+        print(f"[ok] initialize_def_database（incremental，changedFiles={data['changedFiles']}）")
+
+        # 增量确实生效：有效 Def 的 label 更新为 knife mk3。
+        payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
+        data = payload["data"]
+        check(data["label"] == "knife mk3", f"增量后 label 应为 knife mk3，实际: {data['label']!r}")
+        print("[ok] 增量更新已生效（get_def_data label=knife mk3）")
+
+        # 增量后指纹应已更新：再次初始化应为 cache-hit。
+        payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+        data = payload["data"]
+        check(data["updateMode"] == "cache-hit", f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
+        print("[ok] 增量后指纹更新（再次 initialize=cache-hit）")
+    except CheckFailed:
+        if stderr_lines:
+            print("--- 增量冒烟服务器 stderr ---", file=sys.stderr)
+            print("\n".join(stderr_lines[-20:]), file=sys.stderr)
+        raise
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="RimworldDataServer 冒烟测试")
     parser.add_argument("--exe", help="RimworldDataServer.exe 路径（默认取 Release 构建产物）")
@@ -375,12 +603,19 @@ def main() -> int:
 
     keep = args.keep
     base = Path(tempfile.mkdtemp(prefix="rimworld-smoke-"))
+    cache_dir = base / "cache"  # 隔离 Def 数据库缓存（--def-db-cache-dir），避免污染真实 %LOCALAPPDATA%
     proc = None
+    stderr_lines: list[str] = []
     try:
         mock = MockRimworld(base)
-        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir)
+        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir)
         client = McpClient(proc)
-        run_smoke(client, mock)
+        run_smoke(client, mock)          # 阶段一（既有断言不变）
+        run_def_db_smoke(client)         # 阶段二：5 个新工具
+        proc.terminate()
+        proc.wait(timeout=10)
+        proc = None
+        run_incremental_smoke(exe, mock, cache_dir)  # 阶段二：增量冒烟（改 XML + 重启服务，复用缓存目录）
         print("\n冒烟测试全部通过 ✓")
         return 0
     except CheckFailed as ex:

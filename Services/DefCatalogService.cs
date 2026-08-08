@@ -573,7 +573,15 @@ public sealed class DefCatalogService
             var seq = 0;
             foreach (var node in root.Elements())
             {
+                // defName：1.5 及以前为属性形式（defName="X"）；1.6 起游戏数据改为直接子元素
+                // （<defName>X</defName>）。两种形式都支持，保证真实 1.6 数据（defCount）与旧格式兼容。
                 var defName = node.Attribute("defName")?.Value;
+                if (string.IsNullOrWhiteSpace(defName))
+                {
+                    defName = node.Elements()
+                        .FirstOrDefault(e => string.Equals(e.Name.LocalName, "defName", StringComparison.OrdinalIgnoreCase))
+                        ?.Value?.Trim();
+                }
                 var name = node.Attribute("Name")?.Value;
                 var hasDefName = !string.IsNullOrEmpty(defName);
                 var hasName = !string.IsNullOrEmpty(name);
@@ -583,7 +591,12 @@ public sealed class DefCatalogService
                 var ownLabel = node.Elements()
                     .FirstOrDefault(e => string.Equals(e.Name.LocalName, "label", StringComparison.OrdinalIgnoreCase))?.Value;
                 var parentName = node.Attribute("ParentName")?.Value;
-                var isAbstract = string.Equals(node.Attribute("isAbstract")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+                // 抽象标记属性名：游戏为 Abstract="True"（isAbstract 为历史别名，兼容读取）。
+                var abstractAttr = node.Attributes().FirstOrDefault(
+                    a => string.Equals(a.Name.LocalName, "Abstract", StringComparison.OrdinalIgnoreCase))
+                    ?? node.Attributes().FirstOrDefault(
+                        a => string.Equals(a.Name.LocalName, "isAbstract", StringComparison.OrdinalIgnoreCase));
+                var isAbstract = string.Equals(abstractAttr?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
                 var mayRequire = node.Attribute("MayRequire")?.Value;
                 var rawXml = node.ToString();
 

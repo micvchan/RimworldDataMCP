@@ -129,6 +129,29 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal("Core Knife", def.Label);
     }
 
+    [Fact]
+    public void DefName_ElementForm_RimWorld16FormatParsed()
+    {
+        // 真实 RimWorld 1.6 起 defName 为直接子元素（<defName>X</defName>）而非属性，
+        // 抽象标记属性名为 Abstract="True"（回归：真实 1.6 数据此前解析出 defCount=0）。
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef Name="BaseGun" Abstract="True"><label>base gun</label></ThingDef><ThingDef ParentName="BaseGun"><defName>Gun_Knife</defName><label>knife</label></ThingDef></Defs>""");
+
+        var db = service.GetDatabase();
+        // 元素形式的 defName 应被识别（大小写不敏感查找）。
+        var def = db.EffectiveDefs["gun_knife"];
+        Assert.Equal("Gun_Knife", def.DefName);
+        Assert.Equal("BaseGun", def.ParentName);
+        Assert.Equal("knife", def.Label);
+        Assert.Equal(1, db.Stats.DefCount);
+
+        // 属性形式 defName 仍兼容（1.5 及以前）。
+        var template = db.TemplatesByName["BaseGun"].Single();
+        Assert.True(template.IsAbstract); // Abstract="True" 属性应被识别
+    }
+
     // ------------------------------------------------------------------
     // 统一加载顺序
     // ------------------------------------------------------------------
