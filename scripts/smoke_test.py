@@ -1,22 +1,39 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""RimworldDataServer 冒烟测试（MCP stdio 客户端）。
+"""RimworldDataServer 冒烟测试（MCP stdio 客户端）：整合离线增量冒烟 + 真实环境冒烟。
 
-通过 stdio 启动 RimworldDataServer，用一个临时伪造的 Rimworld 目录作为
---game-dir / --workshop-dir，完成 MCP 握手（initialize -> notifications/initialized
--> tools/list），并逐一调用全部工具，验证返回 JSON 的结构与关键字段。
+本脚本整合原先两个冒烟脚本（离线伪造目录 smoke_test.py / 真实环境 smoke_test_real.py）：
 
-特点：
-- 不依赖真实游戏安装，可离线运行；目录定位走 command-line-arg（显式路径优先）。
-- mod 目录、激活配置、程序集均为脚本构造，断言结果确定。
-- 服务以 --user-data-dir 指向不存在的目录启动，伪造游戏目录的 Config/ModsConfig.xml
-  成为唯一激活配置来源，激活状态断言与本机真实用户数据目录完全无关。
+1. 离线伪造目录冒烟（仅保留「需要修改文件」的测试）：
+   构造临时伪造 Rimworld 目录（--user-data-dir 指向不存在的目录，使伪造游戏目录的
+   Config/ModsConfig.xml 成为唯一激活配置来源），执行增量冒烟——修改 ModA/Defs/Override.xml
+   后重启服务（复用同一缓存目录），验证 initialize_def_database 报告 updateMode=incremental
+   且变更生效。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
+   get_mod_assemblies / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
+
+2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
+   用本机真实的 Rimworld 安装（游戏数据 Data/ + 本地 Mods/ + 创意工坊 + 真实
+   ModsConfig.xml 激活顺序）启动 RimworldDataServer，验证全部工具在真实数据下返回合理
+   结果，并检测初始化（forceRefresh vs cache-hit）、查询、搜索加速与 XPath 查询性能。
+   SQLite 缓存写入临时目录（--def-db-cache-dir），可用 --keep-cache 保留以便复跑。
+   未激活 mod 测试默认关闭（--test-inactive）：本机常见大量订阅未启用的创意工坊 mod，
+   含未激活内容的全量构建与模式切换可能耗时数十秒，仅在显式开启时执行。
 
 用法：
-    python scripts/smoke_test.py                 # 使用已构建的 Release exe
-    python scripts/smoke_test.py --build         # 先 dotnet build -c Release
-    python scripts/smoke_test.py --exe <path>    # 指定 RimworldDataServer.exe
-    python scripts/smoke_test.py --keep          # 失败时保留临时目录便于排查
+    python scripts/smoke_test.py                          # 离线增量冒烟 + 真实环境冒烟
+    python scripts/smoke_test.py --offline-only           # 仅离线增量冒烟（不依赖游戏安装）
+    python scripts/smoke_test.py --real-only              # 仅真实环境冒烟
+    python scripts/smoke_test.py --build                  # 先 dotnet build -c Release
+    python scripts/smoke_test.py --exe <path>             # 指定 RimworldDataServer.exe
+    python scripts/smoke_test.py --game-dir <path> --workshop-dir <path>
+    python scripts/smoke_test.py --cache-dir <path>       # 真实环境缓存目录（默认 scripts 下临时目录）
+    python scripts/smoke_test.py --tmp-dir <path>         # 临时目录父目录（默认 scripts 目录）
+    python scripts/smoke_test.py --keep-cache             # 真实环境结束时保留缓存目录
+    python scripts/smoke_test.py --test-inactive          # 真实环境额外测含未激活内容（耗时高）
+    python scripts/smoke_test.py --keep                   # 离线冒烟失败时保留临时伪造目录
+
+临时目录（离线伪造目录 / 真实环境缓存）默认创建在 scripts 目录下（可用 --tmp-dir 指定其他
+父目录）；终端输出同时写入 scripts/smoke_test.log（每次运行覆盖）。
 
 退出码：全部通过为 0，否则为 1。
 """
@@ -32,40 +49,37 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = Path(__file__).resolve().parent
 DEFAULT_EXE = REPO_ROOT / "bin" / "Release" / "net10.0" / "RimworldDataServer.exe"
 
 PROTOCOL_VERSION = "2025-06-18"
 
-EXPECTED_TOOLS = [
-    "get_game_info",
-    "get_user_data_dir",
-    "list_mods",
-    "search_mods",
-    "get_mod_assemblies",
-    "initialize_def_database",
-    "get_def_data",
-    "get_def_patches",
-    "search_defs",
-    "list_defs_by_type",
-]
+# 真实 Core 中确定存在的示例 def（用于真实环境 get_def_data / get_def_patches / search 冒烟）。
+KNOWN_DEF = "MeleeWeapon_Knife"
 
-# 伪造目录下的预期 mod（本地优先去重后按 Source -> DirectoryName 排序）。
-EXPECTED_ALL_MODS = ["Author.A", "Author.B", "lf.loadfolders", "brrainz.achtung"]
+# 本机常见 RimWorld 安装候选（按顺序探测；均可被 --game-dir / --workshop-dir 覆盖）。
+GAME_DIR_CANDIDATES = [
+    r"D:\SteamLibrary\steamapps\common\RimWorld",
+    r"C:\Program Files (x86)\Steam\steamapps\common\RimWorld",
+    r"C:\Program Files\Steam\steamapps\common\RimWorld",
+    r"D:\Steam\steamapps\common\RimWorld",
+    r"E:\SteamLibrary\steamapps\common\RimWorld",
+]
+WORKSHOP_CANDIDATES = [
+    r"D:\SteamLibrary\steamapps\workshop\content\294100",
+    r"C:\Program Files (x86)\Steam\steamapps\workshop\content\294100",
+    r"C:\Program Files\Steam\steamapps\workshop\content\294100",
+    r"D:\Steam\steamapps\workshop\content\294100",
+    r"E:\SteamLibrary\steamapps\workshop\content\294100",
+]
 
 
 class CheckFailed(Exception):
     """断言失败。"""
-
-
-def same_path(a: str, b: str) -> bool:
-    """比较两个路径是否指向同一位置（规范化 + Windows 忽略大小写）。"""
-    norm = lambda p: os.path.normpath(os.path.abspath(p))
-    if os.name == "nt":
-        return norm(a).lower() == norm(b).lower()
-    return norm(a) == norm(b)
 
 
 class McpClient:
@@ -128,6 +142,40 @@ def check(cond: bool, message: str) -> None:
     if not cond:
         raise CheckFailed(message)
 
+
+class Tee:
+    """将输出同时写入终端与日志文件（stdout/stderr 替换用）。"""
+
+    def __init__(self, terminal, log):
+        self.terminal = terminal
+        self.log = log
+
+    def write(self, data: str) -> None:
+        self.terminal.write(data)
+        self.log.write(data)
+        self.log.flush()
+
+    def flush(self) -> None:
+        self.terminal.flush()
+        self.log.flush()
+
+
+def call_tool(client: McpClient, name: str, arguments: dict | None = None) -> dict:
+    """调用工具并解析 content[0].text 中的 JSON 负载。"""
+    result = client.request("tools/call", {"name": name, "arguments": arguments or {}})
+    content = result.get("content") or []
+    texts = [c.get("text", "") for c in content if c.get("type") == "text"]
+    if not texts:
+        raise CheckFailed(f"工具 {name} 没有返回 text 内容: {json.dumps(result, ensure_ascii=False)[:300]}")
+    try:
+        return json.loads(texts[-1])
+    except ValueError:
+        raise CheckFailed(f"工具 {name} 的返回文本不是有效 JSON: {texts[-1][:300]}")
+
+
+# =====================================================================================
+# 离线伪造目录冒烟（仅保留需修改文件的测试：增量冒烟）
+# =====================================================================================
 
 class MockRimworld:
     """构造一个最小可用的伪造 Rimworld 目录。"""
@@ -295,149 +343,8 @@ def start_server(
     return proc, stderr_lines
 
 
-def call_tool(client: McpClient, name: str, arguments: dict | None = None) -> dict:
-    """调用工具并解析 content[0].text 中的 JSON 负载。"""
-    result = client.request("tools/call", {"name": name, "arguments": arguments or {}})
-    content = result.get("content") or []
-    texts = [c.get("text", "") for c in content if c.get("type") == "text"]
-    if not texts:
-        raise CheckFailed(f"工具 {name} 没有返回 text 内容: {json.dumps(result, ensure_ascii=False)[:300]}")
-    try:
-        return json.loads(texts[-1])
-    except ValueError:
-        raise CheckFailed(f"工具 {name} 的返回文本不是有效 JSON: {texts[-1][:300]}")
-
-
-def run_smoke(client: McpClient, mock: MockRimworld) -> None:
-    # --- MCP 握手 -------------------------------------------------------
-    result = client.request(
-        "initialize",
-        {
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "rimworld-data-smoke", "version": "1.0.0"},
-        },
-    )
-    check(result.get("capabilities", {}).get("tools") is not None, "initialize 应声明 tools 能力")
-    check(bool(result.get("serverInfo", {}).get("name")), "initialize 应返回 serverInfo.name")
-    client.notify("notifications/initialized")
-
-    result = client.request("tools/list")
-    tools = {t.get("name"): t for t in result.get("tools", [])}
-    for name in EXPECTED_TOOLS:
-        check(name in tools, f"tools/list 缺少工具: {name}")
-    print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具")
-
-    # --- get_game_info --------------------------------------------------
-    data = call_tool(client, "get_game_info")["data"]
-    check(same_path(data["gameDir"], str(mock.game_dir)), "gameDir 应等于伪造的游戏目录")
-    check(data["assemblyFile"] == "Assembly-CSharp.dll", "assemblyFile 应为 Assembly-CSharp.dll")
-    check(same_path(data["managedDir"], str(mock.game_dir / "RimWorldWin64_Data" / "Managed")), "managedDir 路径不正确")
-    check(same_path(data["workshopDir"], str(mock.workshop_dir)), "workshopDir 应等于伪造的创意工坊目录")
-    check(data["detectionSource"] == "command-line-arg", "detectionSource 应为 command-line-arg")
-    gv = data["gameVersion"]
-    check(gv["versionString"] == "1.5.4104", "gameVersion.versionString 应为 1.5.4104")
-    check(gv["versionStringWithoutBuild"] == "1.5", "gameVersion.versionStringWithoutBuild 应为 1.5")
-    check(gv["major"] == 1 and gv["minor"] == 5, "gameVersion.major/minor 不正确")
-    print("[ok] get_game_info")
-
-    # --- get_user_data_dir ----------------------------------------------
-    payload = call_tool(client, "get_user_data_dir")
-    check(payload["status"] == "ok", "get_user_data_dir 应成功")
-    data = payload["data"]
-    check(data["userDataDir"], "userDataDir 不应为空")
-    check(data["configDir"], "configDir 不应为空")
-    check(data["modsConfigPath"], "modsConfigPath 不应为空")
-    check(isinstance(data["userDataExists"], bool) and isinstance(data["modsConfigExists"], bool), "存在标记应为布尔值")
-    print("[ok] get_user_data_dir")
-
-    # --- list_mods -------------------------------------------------------
-    payload = call_tool(client, "list_mods")
-    check(payload["status"] == "ok", "list_mods 应成功")
-    data = payload["data"]
-    check(isinstance(data["mods"], list) and data["count"] == len(data["mods"]), "list_mods count 应与 mods 长度一致")
-    check(isinstance(data["activeModsKnown"], bool) and isinstance(data["activeOnly"], bool), "activeModsKnown/activeOnly 应为布尔值")
-    print("[ok] list_mods（默认，仅结构断言）")
-
-    payload = call_tool(client, "list_mods", {"includeInactive": True})
-    data = payload["data"]
-    check(data["mods"] == EXPECTED_ALL_MODS, f"includeInactive 应返回全部伪造 mod: {data['mods']}")
-    check(data["count"] == len(EXPECTED_ALL_MODS), "includeInactive count 应等于全部伪造 mod 数")
-    print("[ok] list_mods（includeInactive=true，精确匹配伪造 mod）")
-
-    payload = call_tool(client, "list_mods", {"includeInactive": True, "verbose": True})
-    data = payload["data"]
-    first = data["mods"][0]
-    for key in ("packageId", "name", "directoryName", "source", "path", "isActive"):
-        check(key in first, f"verbose 输出缺少字段 {key}")
-    check(isinstance(first["isActive"], bool), "isActive 应为布尔值")
-    check(same_path(data["gameDir"], str(mock.game_dir)), "verbose 输出 gameDir 不正确")
-    check(isinstance(data["duplicates"], list), "duplicates 应为列表")
-    print("[ok] list_mods（verbose=true）")
-
-    # --- search_mods -----------------------------------------------------
-    payload = call_tool(client, "search_mods", {"query": "achtung"})
-    data = payload["data"]
-    check(data["totalMatches"] == 1, "搜索 achtung 应命中 1 个 mod")
-    check(data["mods"][0]["packageId"] == "brrainz.achtung", "命中项应为 brrainz.achtung")
-    check(data["mods"][0]["matchScore"] == 60, "包含匹配得分应为 60")
-    check(data["mods"][0]["workshopId"] == "730936602", "workshopId 应取自 PublishedFileId.txt")
-    print("[ok] search_mods（普通文本）")
-
-    payload = call_tool(client, "search_mods", {"query": "author"})
-    data = payload["data"]
-    check(data["totalMatches"] == 2, "搜索 author 应命中 2 个 mod")
-    check([m["packageId"] for m in data["mods"]] == ["Author.A", "Author.B"], "同分应按目录名排序")
-    print("[ok] search_mods（排序）")
-
-    payload = call_tool(client, "search_mods", {"query": "[", "regex": True})
-    check(payload["status"] == "error", "无效正则应返回 error")
-    check(payload["error"]["code"] == "invalid_regex", "错误码应为 invalid_regex")
-    print("[ok] search_mods（invalid_regex 错误路径）")
-
-    # --- get_mod_assemblies ----------------------------------------------
-    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA"})
-    data = payload["data"]
-    check(data["mod"]["directoryName"] == "ModA", "应按目录名解析 ModA")
-    check(data["requestedVersion"] == "current", "默认应使用当前游戏版本")
-    check(data["resolvedVersion"] == "1.6", "无 ≤1.5 的版本目录时应兜底取最小版本目录 1.6")
-    check(data["gameVersion"]["versionString"] == "1.5.4104", "应返回当前游戏版本信息")
-    check(data["count"] == 2, "ModA 当前版本应发现 2 个程序集")
-    names = {Path(a).name for a in data["assemblies"]}
-    check(names == {"ModA.dll", "ModA.Core.dll"}, f"程序集集合不正确: {names}")
-    check(all(Path(a).is_absolute() for a in data["assemblies"]), "程序集路径应为绝对路径")
-    print("[ok] get_mod_assemblies（默认按当前版本解析）")
-
-    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA", "groupByVersion": True})
-    data = payload["data"]
-    groups = [g["folder"] for g in data["groups"]]
-    check(groups == ["1.6", "root"], f"分组顺序应为 [1.6, root]，实际: {groups}")
-    check(data["count"] == sum(g["count"] for g in data["groups"]), "分组 count 之和应等于总 count")
-    print("[ok] get_mod_assemblies（groupByVersion=true 分组）")
-
-    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModA", "version": "1.6"})
-    data = payload["data"]
-    check(data["requestedVersion"] == "1.6" and data["resolvedVersion"] == "1.6", "显式 version=1.6 应解析为 1.6")
-    print("[ok] get_mod_assemblies（version 参数指定版本）")
-
-    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModLF", "groupByVersion": True})
-    data = payload["data"]
-    check(data["resolvedVersion"] == "1.5", "ModLF 的 loadFolders 应命中 1.5 分组")
-    groups = [g["folder"] for g in data["groups"]]
-    check(groups == ["Shared", "Fifteens"], f"loadFolders 分组应按优先级反向排列: {groups}")
-    check(data["count"] == 2, "ModLF 应加载 2 个配置目录的程序集")
-    names = {Path(a).name for a in data["assemblies"]}
-    check(names == {"LF15.dll", "LFShared.dll"}, f"ModLF 程序集集合不正确: {names}")
-    print("[ok] get_mod_assemblies（LoadFolders.xml 配置覆盖自动解析）")
-
-    payload = call_tool(client, "get_mod_assemblies", {"mod": "does_not_exist"})
-    check(payload["status"] == "error", "不存在的 mod 应返回 error")
-    check(payload["error"]["code"] == "mod_not_found", "错误码应为 mod_not_found")
-    print("[ok] get_mod_assemblies（mod_not_found 错误路径）")
-
-
 def mcp_handshake(client: McpClient) -> None:
-    """MCP initialize + initialized 通知（tools/list 已由 run_smoke 覆盖断言）。"""
+    """MCP initialize + initialized 通知。"""
     result = client.request(
         "initialize",
         {
@@ -448,125 +355,48 @@ def mcp_handshake(client: McpClient) -> None:
     )
     check(result.get("capabilities", {}).get("tools") is not None, "initialize 应声明 tools 能力")
     client.notify("notifications/initialized")
-
-
-def run_def_db_smoke(client: McpClient) -> None:
-    """阶段二：Def 数据数据库 5 个新工具的冒烟断言。
-
-    服务以 --user-data-dir 指向不存在的目录启动，伪造游戏目录的 Config/ModsConfig.xml
-    （ludeon.rimworld + Author.A）成为唯一激活配置来源，Author.A 确定为激活 mod；
-    因此阶段二按默认（仅激活内容）初始化与查询，验证「后加载覆盖前加载」与
-    「查询默认只查已激活内容」的语义。
-    """
-    print("--- 阶段二：Def 数据数据库 ---")
-
-    # initialize_def_database：首次 full → 再次 cache-hit。
-    # verbose=true 输出完整详情（cachePath/activeModsKnown 等仅 verbose 返回）。
-    payload = call_tool(client, "initialize_def_database", {"verbose": True})
-    check(payload["status"] == "ok", "initialize_def_database 应成功")
-    data = payload["data"]
-    check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
-    check(data["contentPackCounts"]["game"] >= 1, f"contentPackCounts.game 应 >= 1，实际: {data['contentPackCounts']}")
-    check(data["defCount"] > 0, f"defCount 应 > 0，实际: {data['defCount']}")
-    check(bool(data["cachePath"]), "cachePath 不应为空")
-    check(isinstance(data["activeModsKnown"], bool), "activeModsKnown 应为布尔值")
-    check("timings" in data and "buildDurationMs" in data, "verbose 输出应含 timings 与 buildDurationMs")
-    print("[ok] initialize_def_database（首次 full，verbose=true）")
-
-    # 默认输出契约：不带 verbose 时仅返回 LLM 关心的摘要（含 defCount，不含 cachePath 等详情）。
-    payload = call_tool(client, "initialize_def_database")
-    data = payload["data"]
-    check(data["updateMode"] == "cache-hit", f"再次初始化应为 cache-hit，实际: {data['updateMode']}")
-    check(data["defCount"] > 0, "默认摘要应含 defCount")
-    for key in ("cachePath", "activeModsKnown", "buildDurationMs", "timings", "typeCount"):
-        check(key not in data, f"默认摘要不应含 verbose 字段 {key}")
-    print("[ok] initialize_def_database（再次 cache-hit，默认仅输出 LLM 摘要）")
-
-    # get_def_data(defName)：ModA 覆盖 Core → label "knife mk2"，父链/深度/来源/补丁数，
-    # xml 含从模板继承的 statBases（继承合并）与 ModA 的 label。
-    payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
-    check(payload["status"] == "ok", "get_def_data(defName) 应成功")
-    data = payload["data"]
-    check(data["label"] == "knife mk2", f"label 应为 ModA 覆盖后的 'knife mk2'，实际: {data['label']!r}")
-    check(data["parentName"] == "BaseMeleeWeapon", f"parentName 应为 BaseMeleeWeapon，实际: {data['parentName']!r}")
-    check("BaseMeleeWeapon" in data["parentChain"], f"parentChain 应含 BaseMeleeWeapon，实际: {data['parentChain']}")
-    check(data["inheritanceDepth"] >= 1, f"inheritanceDepth 应 >= 1，实际: {data['inheritanceDepth']}")
-    check(data["mod"]["packageId"] == "Author.A", f"来源 packageId 应为 Author.A，实际: {data['mod']['packageId']}")
-    check(data["patchCount"] >= 1, f"patchCount 应 >= 1，实际: {data['patchCount']}")
-    xml = data["xml"] or ""
-    check("MeleeWeapon_Knife" in xml, "xml 应含 MeleeWeapon_Knife")
-    check("MoveSpeed" in xml, "xml 应含从模板继承的 statBases/MoveSpeed（继承合并）")
-    check("knife mk2" in xml, "xml 应含 ModA 覆盖后的 label")
-    print("[ok] get_def_data(defName=MeleeWeapon_Knife)（继承合并 + ModA 覆盖）")
-
-    # get_def_data(name)：模板原始（未继承）XML。
-    payload = call_tool(client, "get_def_data", {"name": "BaseMeleeWeapon"})
-    check(payload["status"] == "ok", "get_def_data(name) 应成功")
-    data = payload["data"]
-    check(data["count"] >= 1, f"模板 count 应 >= 1，实际: {data['count']}")
-    t = data["templates"][0]
-    check("BaseMeleeWeapon" in (t["xml"] or ""), "模板 xml 应为原始（未继承）XML")
-    print("[ok] get_def_data(name=BaseMeleeWeapon)（模板原始 XML）")
-
-    # get_def_data 错误路径。
-    payload = call_tool(client, "get_def_data", {"defName": "Nope_Nope"})
-    check(payload["status"] == "error", "不存在的 defName 应返回 error")
-    check(payload["error"]["code"] == "def_not_found", f"错误码应为 def_not_found，实际: {payload['error']['code']}")
-    print("[ok] get_def_data（def_not_found 错误路径）")
-
-    # get_def_patches：defName 级命中在前；includeTypeLevel=true 时含类型级补丁。
-    payload = call_tool(client, "get_def_patches", {"defName": "MeleeWeapon_Knife"})
-    check(payload["status"] == "ok", "get_def_patches 应成功")
-    data = payload["data"]
-    check(data["total"] >= 1, f"total 应 >= 1，实际: {data['total']}")
-    check(data["patches"][0]["matchLevel"] == "defName", f"patches[0].matchLevel 应为 defName，实际: {data['patches'][0]['matchLevel']}")
-    print("[ok] get_def_patches（defName 级）")
-
-    payload = call_tool(client, "get_def_patches", {"defName": "MeleeWeapon_Knife", "includeTypeLevel": True})
-    data = payload["data"]
-    check(data["typeLevelCount"] >= 1, f"includeTypeLevel=true 时 typeLevelCount 应 >= 1，实际: {data['typeLevelCount']}")
-    print("[ok] get_def_patches（includeTypeLevel=true）")
-
-    # search_defs：命中 MeleeWeapon_Knife；无效正则 → invalid_regex。
-    payload = call_tool(client, "search_defs", {"query": "knife"})
-    check(payload["status"] == "ok", "search_defs 应成功")
-    data = payload["data"]
-    check(data["totalMatches"] >= 1, f"搜索 knife 应命中 >= 1，实际: {data['totalMatches']}")
-    knife = next((r for r in data["results"] if r["defName"] == "MeleeWeapon_Knife"), None)
-    check(knife is not None, "results 应包含 MeleeWeapon_Knife")
-    check(knife["matchScore"] >= 30, f"matchScore 应合理（>=30），实际: {knife['matchScore']}")
-    print("[ok] search_defs(query=knife)")
-
-    payload = call_tool(client, "search_defs", {"query": "[", "regex": True})
-    check(payload["status"] == "error", "无效正则应返回 error")
-    check(payload["error"]["code"] == "invalid_regex", f"错误码应为 invalid_regex，实际: {payload['error']['code']}")
-    print("[ok] search_defs（invalid_regex 错误路径）")
-
-    # list_defs_by_type：ThingDef 含 MeleeWeapon_Knife。
-    payload = call_tool(client, "list_defs_by_type", {"type": "ThingDef"})
-    check(payload["status"] == "ok", "list_defs_by_type 应成功")
-    data = payload["data"]
-    check(data["total"] >= 1, f"ThingDef total 应 >= 1，实际: {data['total']}")
-    check("MeleeWeapon_Knife" in data["defNames"], f"defNames 应包含 MeleeWeapon_Knife，实际: {data['defNames']}")
-    print("[ok] list_defs_by_type(type=ThingDef)")
 
 
 def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_data_dir: Path) -> None:
-    """阶段二增量冒烟：修改 ModA 的 Override.xml 后重启服务（复用同一缓存目录），
-    initialize_def_database 应报告 updateMode=incremental 且 changedFiles 含 Override.xml。"""
-    print("--- 阶段二：增量冒烟 ---")
+    """离线增量冒烟（需修改文件的测试）。
+
+    真实环境冒烟为只读、不修改任何真实游戏/mod/配置文件，无法覆盖增量路径；此处用伪造
+    目录完成「首次 full 构建 → 修改 ModA/Defs/Override.xml → 重启服务（复用缓存目录）→
+    incremental」的完整流程，验证 initialize_def_database 报告 updateMode=incremental 且
+    changedFiles 含 Override.xml，增量结果确实生效，且增量后指纹更新（再次 initialize=cache-hit）。
+    """
+    print("--- 离线增量冒烟（需修改文件的测试）---")
     override = mock.game_dir / "Mods" / "ModA" / "Defs" / "Override.xml"
     old_text = override.read_text(encoding="utf-8")
-    # 改内容（label），文件长度与 mtime 变化 → 触发文件级指纹 diff。
-    override.write_text(old_text.replace("knife mk2", "knife mk3"), encoding="utf-8")
+
+    def start() -> tuple[subprocess.Popen, list[str]]:
+        return start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
 
     proc = None
     stderr_lines: list[str] = []
     try:
-        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
+        # 1) 首次启动：全量构建，写入缓存指纹（后续增量 diff 的基线）。
+        proc, stderr_lines = start()
         client = McpClient(proc)
         mcp_handshake(client)
+        payload = call_tool(client, "initialize_def_database")
+        check(payload["status"] == "ok", "基线初始化应成功")
+        check(payload["data"]["updateMode"] == "full", f"首次初始化应为 full，实际: {payload['data']['updateMode']}")
+        print("[ok] 基线全量构建（full，写入缓存指纹）")
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        proc = None
 
+        # 2) 修改文件（label），文件长度与 mtime 变化 → 触发文件级指纹 diff。
+        override.write_text(old_text.replace("knife mk2", "knife mk3"), encoding="utf-8")
+
+        # 3) 重启服务（复用同一缓存目录）：应报告 incremental。
+        proc, stderr_lines = start()
+        client = McpClient(proc)
+        mcp_handshake(client)
         payload = call_tool(client, "initialize_def_database")
         check(payload["status"] == "ok", "增量初始化应成功")
         data = payload["data"]
@@ -577,13 +407,13 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
         )
         print(f"[ok] initialize_def_database（incremental，changedFiles={data['changedFiles']}）")
 
-        # 增量确实生效：有效 Def 的 label 更新为 knife mk3。
+        # 4) 增量确实生效：有效 Def 的 label 更新为 knife mk3。
         payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
         data = payload["data"]
         check(data["label"] == "knife mk3", f"增量后 label 应为 knife mk3，实际: {data['label']!r}")
         print("[ok] 增量更新已生效（get_def_data label=knife mk3）")
 
-        # 增量后指纹应已更新：再次初始化应为 cache-hit。
+        # 5) 增量后指纹应已更新：再次初始化应为 cache-hit。
         payload = call_tool(client, "initialize_def_database")
         data = payload["data"]
         check(data["updateMode"] == "cache-hit", f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
@@ -602,56 +432,542 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
                 proc.kill()
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="RimworldDataServer 冒烟测试")
-    parser.add_argument("--exe", help="RimworldDataServer.exe 路径（默认取 Release 构建产物）")
-    parser.add_argument("--build", action="store_true", help="先执行 dotnet build -c Release")
-    parser.add_argument("--keep", action="store_true", help="失败时保留临时伪造目录")
-    args = parser.parse_args()
+# =====================================================================================
+# 真实环境冒烟 + 性能检测（只读）
+# =====================================================================================
 
-    if args.build:
-        print("正在构建 RimworldDataServer...")
-        subprocess.run(["dotnet", "build", "RimworldDataServer.slnx", "-c", "Release"],
-                       cwd=REPO_ROOT, check=True)
+def pick_existing(candidates: list[str]) -> str | None:
+    for c in candidates:
+        if c and os.path.isdir(c):
+            return c
+    return None
 
-    exe = Path(args.exe).resolve() if args.exe else DEFAULT_EXE.resolve()
-    if not exe.exists():
-        print(f"错误: 未找到 {exe}。请先构建（--build 或 dotnet build RimworldDataServer.slnx -c Release）。",
-              file=sys.stderr)
+
+def start_real_server(exe_path: Path, game_dir: str | None, workshop_dir: str | None, cache_dir: Path):
+    cmd = [str(exe_path), "--def-db-cache-dir", str(cache_dir)]
+    if game_dir:
+        cmd += ["--game-dir", str(game_dir)]
+    if workshop_dir:
+        cmd += ["--workshop-dir", str(workshop_dir)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    stderr_lines: list[str] = []
+
+    def drain_stderr() -> None:
+        for line in proc.stderr:
+            stderr_lines.append(line.decode("utf-8", "replace").rstrip())
+
+    threading.Thread(target=drain_stderr, daemon=True).start()
+    return proc, stderr_lines
+
+
+def handshake(client: McpClient) -> dict:
+    result = client.request(
+        "initialize",
+        {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "rimworld-real-smoke", "version": "1.0.0"},
+        },
+    )
+    check(result.get("capabilities", {}).get("tools") is not None, "initialize 应声明 tools 能力")
+    client.notify("notifications/initialized")
+    return result
+
+
+def measure(label: str, perf: list[tuple[str, float]], fn):
+    """执行 fn 并记录耗时（ms），返回 (结果, 耗时ms)。"""
+    t0 = time.perf_counter()
+    result = fn()
+    ms = (time.perf_counter() - t0) * 1000
+    perf.append((label, ms))
+    return result, ms
+
+
+def ok(payload: dict, name: str) -> dict:
+    check(payload["status"] == "ok", f"{name} 应成功")
+    return payload["data"]
+
+
+def format_timings(data: dict) -> str:
+    """提取 initialize_def_database（verbose=true）响应中的各阶段耗时（服务端，ms）供显示。"""
+    t = data.get("timings") or {}
+    parts = [
+        f"discover={t.get('discoverMs', 0)}ms",
+        f"parse={t.get('parseMs', 0)}ms",
+        f"index={t.get('indexMs', 0)}ms",
+        f"cacheRead={t.get('cacheReadMs', 0)}ms",
+        f"cacheWrite={t.get('cacheWriteMs', 0)}ms",
+        f"diff={t.get('diffMs', 0)}ms",
+    ]
+    return " ".join(parts)
+
+
+def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_package_id: str) -> None:
+    """XPath 查询（search_defs xpath 模式）正确性 + 性能冒烟。
+
+    首次 xpath 调用会惰性构建统一 <Defs> 文档（全部有效 Def + 仅 Name 模板的原始节点，
+    复刻游戏 CombineIntoUnifiedXML），该一次性成本单独计时；之后复用同一文档，仅对比
+    不同 xpath 的求值开销（XPathExpression 按 xpath 字符串缓存，Select 在锁内串行）。
+    knife_package_id 为 get_def_data 解析出的 MeleeWeapon_Knife 来源包（mod 后置过滤断言基准）。
+    """
+    print("--- XPath 查询性能（search_defs xpath 模式）---")
+
+    # 1) 首次调用：触发分析器惰性构建（统一 Defs 文档），成本最高。
+    (r1, ms_first) = measure('search_defs(query=[defName="MeleeWeapon_Knife"]) 首次(含文档构建)', perf,
+                             lambda: ok(call_tool(client, "search_defs",
+                                                  {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True}),
+                                        "search_defs(xpath defName级)"))
+    check(r1["totalMatches"] == 1, f'MeleeWeapon_Knife 应恰好命中 1 个，实际: {r1["totalMatches"]}')
+    check(r1["results"] and r1["results"][0]["defName"] == KNOWN_DEF and r1["results"][0]["type"] == "ThingDef",
+          "首条结果应为 ThingDef 类型")
+    print(f"[ok] search_defs(query=Defs/ThingDef[defName=\"{KNOWN_DEF}\"]) total={r1['totalMatches']} "
+          f"matchedNodeCount={r1['matchedNodeCount']} 耗时={ms_first:.0f}ms（含首次统一文档构建）")
+
+    # 2) 类型级宽查询：Defs/ThingDef 扫描全部原始节点（含 Name-only 模板/同名覆盖）。
+    (r2, ms_wide) = measure('search_defs(query="Defs/ThingDef") 类型级(warm)', perf,
+                            lambda: ok(call_tool(client, "search_defs", {"query": "Defs/ThingDef", "xpath": True, "limit": 50}),
+                                       "search_defs(xpath 类型级)"))
+    check(r2["matchedNodeCount"] >= 500, f"Defs/ThingDef 原始节点数应 >= 500，实际: {r2['matchedNodeCount']}")
+    check(r2["totalMatches"] >= 100, f"Defs/ThingDef 有效 Def 数应 >= 100，实际: {r2['totalMatches']}")
+    check(r2["matchedNodeCount"] >= r2["totalMatches"],
+          "原始节点数应 >= 有效 Def 数（模板/覆盖只计原始节点）")
+    check(r2["count"] == 50 and len(r2["results"]) == 50, "limit=50 应返回 50 条")
+    print(f"[ok] search_defs(query=Defs/ThingDef) total={r2['totalMatches']} "
+          f"matchedNodeCount={r2['matchedNodeCount']} 耗时={ms_wide:.0f}ms")
+
+    # 3) 条件谓词（数字比较）；匹配数取决于真实数据，仅断言非空。
+    (r3, ms_cond) = measure('search_defs(query="Defs/ThingDef[statBases/MoveSpeed > 5]") 条件', perf,
+                            lambda: ok(call_tool(client, "search_defs",
+                                                 {"query": "Defs/ThingDef[statBases/MoveSpeed > 5]", "xpath": True}),
+                                       "search_defs(xpath 条件)"))
+    check(r3["totalMatches"] >= 1, f'statBases/MoveSpeed > 5 应至少 1 个匹配，实际: {r3["totalMatches"]}')
+    print(f"[ok] search_defs(query=Defs/ThingDef[statBases/MoveSpeed > 5]) total={r3['totalMatches']} "
+          f"matchedNodeCount={r3['matchedNodeCount']} 耗时={ms_cond:.0f}ms")
+
+    # 4) 多 Def：or 谓词一次命中两个已知 defName（Core 真实数据）。
+    (r4, ms_or) = measure('search_defs(query="[defName=Knife or defName=Club]") 多Def', perf,
+                          lambda: ok(call_tool(client, "search_defs",
+                                               {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife" or defName="MeleeWeapon_Club"]', "xpath": True}),
+                                     "search_defs(xpath or)"))
+    names4 = {x["defName"] for x in r4["results"]}
+    check(r4["totalMatches"] >= 2 and {"MeleeWeapon_Knife", "MeleeWeapon_Club"} <= names4,
+          f'or 谓词应同时命中 Knife/Club，实际 total={r4["totalMatches"]} names={names4}')
+    print(f"[ok] search_defs(query=or 双 def) total={r4['totalMatches']} "
+          f"matchedNodeCount={r4['matchedNodeCount']} 耗时={ms_or:.0f}ms")
+
+    # 5) contains 字符串谓词（真实 knife 描述含 "sharp"，XPath 字符串比较大小写敏感）。
+    (r5, ms_cont) = measure("search_defs(query=[contains(description,'sharp')])", perf,
+                            lambda: ok(call_tool(client, "search_defs",
+                                                 {"query": "Defs/ThingDef[contains(description, 'sharp')]", "xpath": True}),
+                                       "search_defs(xpath contains)"))
+    check(r5["totalMatches"] >= 1, f'contains(description,"sharp") 应至少 1 个，实际: {r5["totalMatches"]}')
+    print(f"[ok] search_defs(query=contains(description,'sharp')) total={r5['totalMatches']} "
+          f"matchedNodeCount={r5['matchedNodeCount']} 耗时={ms_cont:.0f}ms")
+
+    # 6) mod 后置过滤：与 get_def_data 解析出的来源动态对齐（Knife 是否被 mod 覆盖均成立）。
+    (r6, ms_mod) = measure('search_defs(query=[defName=Knife], mod=ludeon.rimworld)', perf,
+                           lambda: ok(call_tool(client, "search_defs",
+                                                {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True,
+                                                 "mod": "ludeon.rimworld"}),
+                                       "search_defs(xpath+mod)"))
+    expected = 1 if knife_package_id.lower() == "ludeon.rimworld" else 0
+    check(r6["totalMatches"] == expected and all(x["packageId"].lower() == "ludeon.rimworld" for x in r6["results"]),
+          f"xpath+mod 后置过滤应命中 {expected} 个 ludeon.rimworld，"
+          f"实际: total={r6['totalMatches']} pkgs={[x['packageId'] for x in r6['results']]}")
+    print(f"[ok] search_defs(xpath+mod=ludeon.rimworld) total={r6['totalMatches']} 耗时={ms_mod:.0f}ms")
+
+    # 7) 错误路径：无效 xpath → invalid_xpath；未知 mod → mod_not_found。
+    (e, _) = measure("search_defs(invalid xpath) 错误路径", perf,
+                     lambda: call_tool(client, "search_defs", {"query": "Defs/ThingDef[", "xpath": True}))
+    check(e["status"] == "error" and e["error"]["code"] == "invalid_xpath",
+          f"无效 xpath 应返回 invalid_xpath，实际: {e.get('error', {}).get('code')}")
+    (e2, _) = measure("search_defs(xpath+未知mod) 错误路径", perf,
+                      lambda: call_tool(client, "search_defs",
+                                        {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True, "mod": "no.such.mod"}))
+    check(e2["status"] == "error" and e2["error"]["code"] == "mod_not_found",
+          f"未知 mod 应返回 mod_not_found，实际: {e2.get('error', {}).get('code')}")
+    print("[ok] search_defs（invalid_xpath / mod_not_found 错误路径）")
+
+    # 8) 重复宽查询：复用文档 + 编译缓存，对比首次展示收益。
+    (r2b, ms_wide2) = measure('search_defs(query="Defs/ThingDef") 再次(表达式缓存)', perf,
+                              lambda: ok(call_tool(client, "search_defs", {"query": "Defs/ThingDef", "xpath": True, "limit": 50}),
+                                         "search_defs(xpath 类型级再次)"))
+    check(r2b["totalMatches"] == r2["totalMatches"], "相同 xpath 重复求值结果应一致")
+    print(f"[ok] search_defs(query=Defs/ThingDef) 再次 total={r2b['totalMatches']} 耗时={ms_wide2:.0f}ms"
+          + (f"（复用文档+编译表达式，较首次 {ms_wide:.0f}ms 快 {ms_wide / ms_wide2:.0f}x）" if ms_wide2 > 0 else ""))
+
+
+def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, float]], test_inactive: bool) -> dict:
+    """会话一：forceRefresh 全量构建 → cache-hit → 各查询工具（含耗时检测）。
+
+    test_inactive=true 时额外执行「未激活 mod 测试」（耗时高）：includeInactive=true 全量构建、
+    激活/未激活拆分对比、查询隔离验证；并在会话一结尾把缓存写回含未激活，供会话二覆盖
+    「缓存为含未激活写入 → 懒加载查询仍仅激活」。默认关闭，避免随意触发耗时测试。
+    """
+    if test_inactive:
+        # --- includeInactive 隔离：查询默认只查已激活内容 ---
+        # 先显式构建含未激活 mod 的数据库（真实环境 ModsConfig 之外的本地/创意工坊 mod），
+        # 再验证查询路径（懒加载，仅激活）不受其影响。
+        (inc, ms_inc) = measure("initialize_def_database(includeInactive=true)", perf,
+                                lambda: ok(call_tool(client, "initialize_def_database", {"includeInactive": True}),
+                                           "initialize_def_database(includeInactive=true)"))
+        inc_count = inc["defCount"]
+        # includeInactive=true 初始化后立即查询：查询路径应仍只返回已激活内容（不泄漏未激活 mod）。
+        (d_inc_mode, ms_iso) = measure(f"查询隔离 get_def_data(defName={KNOWN_DEF})", perf,
+                                       lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                                  "get_def_data(includeInactive 后查询)"))
+
+        # --- 激活/未激活 mod 拆分与性能对比 ---
+        # list_mods(includeInactive=true) 给出全部 mod 的激活状态（source: Local/Workshop）。
+        # 注：无 packageId 的 mod 在 list_mods 中 isActive=false，但 Def 数据库按游戏语义视为激活，
+        # 因此下方拆解数仅供观察，性能对比以两次 forceRefresh 的实际耗时与统计为准。
+        mods_payload = ok(call_tool(client, "list_mods", {"includeInactive": True, "verbose": True}), "list_mods")
+        mods = mods_payload.get("mods") or []
+        act_l = sum(1 for m in mods if m.get("isActive") and m.get("source") == "Local")
+        act_w = sum(1 for m in mods if m.get("isActive") and m.get("source") == "Workshop")
+        inact_l = sum(1 for m in mods if not m.get("isActive") and m.get("source") == "Local")
+        inact_w = sum(1 for m in mods if not m.get("isActive") and m.get("source") == "Workshop")
+
+        # 公平对比：上方 inc 已全量解析过（JIT/SQLite 已预热），此处两次 forceRefresh 均为 warm。
+        # verbose=true：拆分对比需 typeCount/patchFileCount，且可显示各阶段耗时。
+        (all_warm, ms_all) = measure("forceRefresh 含未激活(warm) 全量构建", perf,
+                                     lambda: ok(call_tool(client, "initialize_def_database",
+                                                          {"includeInactive": True, "forceRefresh": True, "verbose": True}),
+                                                "initialize_def_database(includeInactive=true, forceRefresh)"))
+        check(all_warm["defCount"] >= inc_count,
+              f"含未激活 defCount({all_warm['defCount']}) 应 >= 首次 inc({inc_count})")
+    else:
+        print("[info] 未激活 mod 测试已跳过（默认关闭，仅测已激活内容）。"
+              "如需含未激活的全量构建与性能拆分，请显式传入 --test-inactive（耗时高）。")
+
+    # --- 初始化：全量构建（仅激活，forceRefresh 保证确定性；warm）---
+    # verbose=true：断言 typeCount/cachePath，并显示各阶段耗时（discover/parse/index/cacheRead/cacheWrite/diff）。
+    (data, ms_full) = measure("forceRefresh 仅激活(warm) 全量构建", perf,
+                              lambda: ok(call_tool(client, "initialize_def_database",
+                                                   {"forceRefresh": True, "verbose": True}),
+                                         "initialize_def_database(forceRefresh=true)"))
+    check(data["updateMode"] == "full", f"forceRefresh 后应为 full，实际: {data['updateMode']}")
+    check(data["defCount"] > 0, "真实数据 defCount 应大于 0")
+    check(data["contentPackCounts"]["game"] >= 1, "游戏内容包数应 >= 1")
+    check(data["typeCount"] > 0, "typeCount 应大于 0")
+    check(str(data["cachePath"]).endswith("defdb.db"), "cachePath 应指向 defdb.db")
+    print(f"[ok] initialize_def_database(forceRefresh=true) updateMode={data['updateMode']} "
+          f"defCount={data['defCount']} 服务端buildDurationMs={data['buildDurationMs']} "
+          f"阶段[{format_timings(data)}] 墙钟={ms_full:.0f}ms")
+    if test_inactive:
+        # 仅激活的 defCount 应不超过含未激活的 defCount（存在未激活内容时严格更小）。
+        check(data["defCount"] <= all_warm["defCount"],
+              f"仅激活 defCount({data['defCount']}) 应 <= 含未激活({all_warm['defCount']})")
+
+        # --- 激活/未激活拆分性能分析（warm 计时，公平）---
+        print(f"[ok] mod 拆分：激活 local={act_l} workshop={act_w}，未激活 local={inact_l} workshop={inact_w}")
+        for tag, st, ms in (("仅激活", data, ms_full), ("含未激活", all_warm, ms_all)):
+            print(f"     {tag}: def={st['defCount']} tpl={st['templateCount']} patch={st['patchOperationCount']} "
+                  f"patchFile={st['patchFileCount']} type={st['typeCount']} packs={st['contentPackCounts']} "
+                  f"构建={ms:.0f}ms(服务端{st['buildDurationMs']}ms)")
+        d_def = all_warm["defCount"] - data["defCount"]
+        d_tpl = all_warm["templateCount"] - data["templateCount"]
+        d_patch = all_warm["patchOperationCount"] - data["patchOperationCount"]
+        d_type = all_warm["typeCount"] - data["typeCount"]
+        d_ms = ms_all - ms_full
+        print(f"     未激活增量: def+{d_def} tpl+{d_tpl} patch+{d_patch} type+{d_type} 构建+{d_ms:.0f}ms"
+              + (f"（+{d_ms / ms_full * 100:.0f}%）" if ms_full > 0 else ""))
+        if data["defCount"] < inc_count:
+            print(f"[ok] includeInactive 差异：仅激活 {data['defCount']} < 含未激活 {inc_count}（本机存在未激活内容）")
+
+        # 查询隔离对比：includeInactive=true 前后查询同一 def，结果必须完全一致（查询固定仅激活）。
+        (d_act, ms_cmp) = measure(f"查询隔离对比 get_def_data(defName={KNOWN_DEF})", perf,
+                                  lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                             "get_def_data(仅激活后查询)"))
+        check(d_act.get("label") == d_inc_mode.get("label")
+              and d_act.get("parentName") == d_inc_mode.get("parentName")
+              and d_act.get("mod", {}).get("packageId") == d_inc_mode.get("mod", {}).get("packageId"),
+              "includeInactive=true 后查询结果应与仅激活一致（查询默认只查已激活内容）")
+        print(f"[ok] 查询隔离：includeInactive=true 初始化后，查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
+
+    # --- 初始化：缓存命中（同一进程内再次调用；verbose=true 显示服务端各阶段耗时）---
+    (data2, ms_hit) = measure("initialize() 缓存命中(cache-hit)", perf,
+                              lambda: ok(call_tool(client, "initialize_def_database", {"verbose": True}),
+                                         "initialize_def_database"))
+    check(data2["updateMode"] == "cache-hit", f"二次初始化应为 cache-hit，实际: {data2['updateMode']}")
+    check(ms_hit < ms_full, f"cache-hit 应快于 full（full={ms_full:.0f}ms, hit={ms_hit:.0f}ms）")
+    print(f"[ok] initialize_def_database（cache-hit）服务端buildDurationMs={data2['buildDurationMs']} "
+          f"阶段[{format_timings(data2)}] 墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
+
+    # --- get_def_data（defName 模式）---
+    (d, ms) = measure(f"get_def_data(defName={KNOWN_DEF})", perf,
+                      lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}), "get_def_data(defName)"))
+    check(d["type"] == "ThingDef", f"类型应为 ThingDef，实际: {d.get('type')}")
+    check(d.get("parentName"), "应解析出 parentName")
+    check(isinstance(d.get("parentChain"), list) and len(d["parentChain"]) > 0, "parentChain 应非空")
+    check(isinstance(d.get("inheritanceDepth"), int), "inheritanceDepth 应为整数")
+    check(d.get("mod", {}).get("packageId"), "应返回来源 mod 的 packageId")
+    check(d.get("file") and d.get("filePath"), "应返回 file 与 filePath")
+    check(isinstance(d.get("patchCount"), int) and isinstance(d.get("typeLevelPatchCount"), int), "patchCount 应为整数")
+    check(d.get("xml") and "<ThingDef" in d["xml"], "xml 应为合并后的完整 Def XML")
+    print(f"[ok] get_def_data(defName={KNOWN_DEF}) parentName={d['parentName']} "
+          f"depth={d['inheritanceDepth']} label={d.get('label')} patchCount={d['patchCount']} "
+          f"typeLevel={d['typeLevelPatchCount']} 耗时={ms:.0f}ms")
+
+    # --- get_def_data（name 模板模式：用 defName 的父节点名动态推导，保证真实数据可用）---
+    parent_name = d["parentName"]
+    (t, ms) = measure(f"get_def_data(name={parent_name})", perf,
+                      lambda: ok(call_tool(client, "get_def_data", {"name": parent_name}), "get_def_data(name)"))
+    check(t["count"] >= 1, f"模板 {parent_name} 应至少 1 个")
+    check(t["templates"][0]["name"] == parent_name, "模板 name 应匹配")
+    check(t["templates"][0].get("xml"), "模板 xml 应为未继承原始 XML")
+    print(f"[ok] get_def_data(name={parent_name}) count={t['count']} 耗时={ms:.0f}ms")
+
+    # --- get_def_data 错误路径 ---
+    (e, _) = measure("get_def_data(defName=不存在) 错误路径", perf,
+                     lambda: call_tool(client, "get_def_data", {"defName": "NoSuchDef_ShouldNotExist"}))
+    check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
+          f"不存在 defName 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
+    print("[ok] get_def_data（def_not_found 错误路径）")
+
+    # --- get_def_patches ---
+    (p, ms) = measure(f"get_def_patches(defName={KNOWN_DEF}, includeTypeLevel=true)", perf,
+                      lambda: ok(call_tool(client, "get_def_patches",
+                                           {"defName": KNOWN_DEF, "includeTypeLevel": True}),
+                                 "get_def_patches"))
+    check(isinstance(p["total"], int) and p["total"] >= 0, "total 应为非负整数")
+    check(isinstance(p["typeLevelCount"], int), "typeLevelCount 应为整数")
+    for item in p["patches"]:
+        check(item.get("operation"), "补丁应含 operation")
+        check(isinstance(item.get("xpaths"), list), "补丁应含 xpaths 列表")
+        check(item.get("matchLevel") in ("defName", "type"), "matchLevel 应为 defName/type")
+        check(item.get("xml"), "补丁应含 xml")
+    print(f"[ok] get_def_patches(defName={KNOWN_DEF}) total={p['total']} "
+          f"defName级={p['defNameLevelCount']} type级={p['typeLevelCount']} 耗时={ms:.0f}ms")
+
+    # --- search_defs：非正则（SQLite 索引 + FTS5 加速路径）---
+    (s, ms_sql) = measure('search_defs(query="knife") 非正则/SQLite', perf,
+                          lambda: ok(call_tool(client, "search_defs", {"query": "knife"}), "search_defs"))
+    check(s["totalMatches"] >= 1, f"搜索 knife 应至少 1 个匹配，实际: {s['totalMatches']}")
+    check(any(r["defName"] == KNOWN_DEF for r in s["results"]), f"结果应含 {KNOWN_DEF}")
+    print(f"[ok] search_defs(query=knife) totalMatches={s['totalMatches']} 耗时={ms_sql:.0f}ms")
+
+    # --- search_defs：正则（内存扫描回退路径，用于性能对比）---
+    (s2, ms_re) = measure('search_defs(query="^Melee", regex=true) 正则/内存', perf,
+                          lambda: ok(call_tool(client, "search_defs",
+                                               {"query": "^Melee", "regex": True}), "search_defs(regex)"))
+    check(s2["totalMatches"] >= 1, "正则 ^Melee 应至少 1 个匹配")
+    print(f"[ok] search_defs(regex=^Melee) totalMatches={s2['totalMatches']} 耗时={ms_re:.0f}ms")
+
+    # --- search_defs 错误路径 ---
+    (e2, _) = measure("search_defs(invalid_regex) 错误路径", perf,
+                      lambda: call_tool(client, "search_defs", {"query": "[", "regex": True}))
+    check(e2["status"] == "error" and e2["error"]["code"] == "invalid_regex",
+          f"无效正则应返回 invalid_regex，实际: {e2.get('error', {}).get('code')}")
+    print("[ok] search_defs（invalid_regex 错误路径）")
+
+    # --- search_defs：xpath 模式（正确性 + 性能：首次文档构建 / warm 求值对比）---
+    xpath_perf_queries(client, perf, d["mod"]["packageId"])
+
+    # --- list_defs_by_type ---
+    (l, ms) = measure('list_defs_by_type(type=ThingDef, limit=5)', perf,
+                      lambda: ok(call_tool(client, "list_defs_by_type",
+                                           {"type": "ThingDef", "limit": 5}), "list_defs_by_type"))
+    check(l["total"] > 0, "ThingDef 类型 total 应大于 0")
+    check(l["count"] == 5 and len(l["defNames"]) == 5, "limit=5 应返回 5 个 defName")
+    check(all(isinstance(n, str) and n for n in l["defNames"]), "defNames 应为非空字符串列表")
+    print(f"[ok] list_defs_by_type(type=ThingDef, limit=5) total={l['total']} 耗时={ms:.0f}ms")
+
+    # --- 阶段三：本地化（语言）冒烟 ---
+    (langs, ms) = measure("list_languages", perf,
+                          lambda: ok(call_tool(client, "list_languages"), "list_languages"))
+    check(isinstance(langs.get("languages"), list) and len(langs["languages"]) >= 1,
+          "list_languages 应返回至少 1 个语言")
+    check(langs.get("activeLanguage"), "list_languages 应返回激活语言")
+    check(any(l == "English" for l in langs["languages"]), "已加载语言应包含 English（默认语言）")
+    print(f"[ok] list_languages languages={langs['languages']} active={langs['activeLanguage']} 耗时={ms:.0f}ms")
+
+    # find_keyed_translation：Core English Keyed 的常见键 "OK"。
+    (k, ms) = measure('find_keyed_translation(query="OK", language="English")', perf,
+                      lambda: ok(call_tool(client, "find_keyed_translation",
+                                           {"query": "OK", "language": "English"}), "find_keyed_translation"))
+    check(k["totalMatches"] >= 1, "English Keyed 中应能匹配到 OK")
+    km = k["matches"][0]
+    check(km.get("key") and km.get("file") and km.get("filePath") and km.get("mod", {}).get("packageId"),
+          "find_keyed_translation 条目应含 key/file/filePath/mod")
+    print(f"[ok] find_keyed_translation(OK) totalMatches={k['totalMatches']} 首条 key={km['key']} "
+          f"file={km['file']} 耗时={ms:.0f}ms")
+
+    # get_def_data：注入翻译（injectTranslation=true，language=English → 应成功并返回 translationLanguage）。
+    (di, ms) = measure(f"get_def_data(defName={KNOWN_DEF}, injectTranslation=true)", perf,
+                       lambda: ok(call_tool(client, "get_def_data",
+                                            {"defName": KNOWN_DEF, "injectTranslation": True, "language": "English"}),
+                                  "get_def_data(injectTranslation)"))
+    check(di.get("xml") and "<ThingDef" in di["xml"], "注入后 xml 应为完整 Def XML")
+    check(di.get("translationLanguage"), "应返回 translationLanguage")
+    print(f"[ok] get_def_data(injectTranslation=true) translationLanguage={di['translationLanguage']} 耗时={ms:.0f}ms")
+
+    # search_defs：language 参数（English → 翻译文本即原始 label）。
+    (s3, ms) = measure('search_defs(query="knife", language="English")', perf,
+                       lambda: ok(call_tool(client, "search_defs", {"query": "knife", "language": "English"}),
+                                  "search_defs(language)"))
+    check(s3["totalMatches"] >= 1, "search_defs(language=English) 应至少 1 个匹配")
+    print(f"[ok] search_defs(language=English) totalMatches={s3['totalMatches']} 耗时={ms:.0f}ms")
+
+    if test_inactive:
+        # 会话一结束：把 SQLite 缓存切换为 includeInactive=true（含未激活内容），
+        # 供会话二覆盖「重启后缓存为含未激活内容写入 → 懒加载查询仍只返回已激活内容」。
+        (inc_last, _) = measure("initialize_def_database(includeInactive=true) 写回缓存", perf,
+                                lambda: ok(call_tool(client, "initialize_def_database", {"includeInactive": True}),
+                                           "initialize_def_database(includeInactive=true 写回)"))
+        check(inc_last["defCount"] == inc_count,
+              f"includeInactive=true 状态 defCount 应稳定（{inc_count}），实际: {inc_last['defCount']}")
+
+    return d  # 供会话二对比
+
+
+def session_restart_lazy_load(exe_path: Path, game_dir: str | None, workshop_dir: str | None,
+                              cache_dir: Path, prev_parent_name: str, test_inactive: bool) -> list[tuple[str, float]]:
+    """会话二：重启新进程，不经 initialize 直接查询（懒加载，应走缓存命中）。
+
+    test_inactive=true 时会话一结束时缓存为 includeInactive=true（含未激活内容）写入，
+    此处的懒加载查询覆盖「缓存含未激活 → 查询仍只返回已激活内容」（需增量移除未激活文件，
+    耗时高于纯 cache-hit）；关闭时缓存为仅激活，懒加载为纯 cache-hit。返回会话二耗时表。"""
+    print("\n--- 会话二：重启后懒加载（缓存命中 + 查询一次到位）---")
+    proc, stderr_lines = start_real_server(exe_path, game_dir, workshop_dir, cache_dir)
+    t_start = time.perf_counter()
+    client = McpClient(proc)
+    handshake(client)
+    startup_ms = (time.perf_counter() - t_start) * 1000
+    try:
+        tools = client.request("tools/list").get("tools", [])
+        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
+
+        # 预热：首个 tools/call 会吸收进程一次性开销（DI 解析/反射/原生库加载等），单独测量以便隔离。
+        perf: list[tuple[str, float]] = []
+        (_, ms_warm) = measure("首请求预热 get_user_data_dir", perf,
+                               lambda: ok(call_tool(client, "get_user_data_dir"), "get_user_data_dir"))
+
+        # 懒加载：不经 initialize，首个 Def 查询应走「缓存命中加载 + 查询」。
+        (d, ms) = measure(f"懒加载 get_def_data(defName={KNOWN_DEF})", perf,
+                          lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                     "get_def_data(懒加载)"))
+        check(d.get("parentName") == prev_parent_name,
+              f"懒加载结果应与会话一一致（parentName={d.get('parentName')} vs {prev_parent_name}）")
+        print(f"[ok] 重启后首查询 get_def_data({KNOWN_DEF}) parentName={d['parentName']} "
+              f"懒加载耗时={ms:.0f}ms（冷进程：JIT + 缓存读取 + 索引重建 + 查询）")
+
+        # 稳态：数据库已加载，再次查询应为毫秒级（内存命中）。
+        (_, ms2) = measure(f"稳态 get_def_data(defName={KNOWN_DEF})", perf,
+                           lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                      "get_def_data(稳态)"))
+        print(f"[ok] 稳态查询 get_def_data({KNOWN_DEF}) 耗时={ms2:.0f}ms（内存命中）")
+        print(f"[info] 服务器启动→握手耗时={startup_ms:.0f}ms，首请求预热耗时={ms_warm:.0f}ms，"
+              f"懒加载/稳态比≈{ms / ms2:.0f}x")
+        return perf
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def print_perf(perf: list[tuple[str, float]]) -> None:
+    print("\n===== 性能检测汇总 =====")
+    width = max(len(label) for label, _ in perf)
+    for label, ms in perf:
+        print(f"  {label:<{width}}  {ms:8.0f} ms")
+    total = sum(ms for _, ms in perf)
+    print(f"  {'-' * min(width, 40)}")
+    print(f"  {'明细项耗时合计（近似）':<{width}}  {total:8.0f} ms")
+    # 关键对比项。
+    by = dict(perf)
+    full = by.get("forceRefresh 仅激活(warm) 全量构建")
+    all_w = by.get("forceRefresh 含未激活(warm) 全量构建")
+    hit = by.get("initialize() 缓存命中(cache-hit)")
+    if full and hit:
+        print(f"  -> 缓存命中加速比: {full / hit:.1f}x（full {full:.0f}ms → cache-hit {hit:.0f}ms）")
+    if full and all_w:
+        print(f"  -> 含未激活构建增量: +{all_w - full:.0f}ms（{all_w:.0f}ms vs 仅激活 {full:.0f}ms）")
+    sql = by.get('search_defs(query="knife") 非正则/SQLite')
+    re_ = by.get('search_defs(query="^Melee", regex=true) 正则/内存')
+    if sql and re_:
+        print(f"  -> 搜索对比（不同查询，仅供参考）: SQLite/FTS5 {sql:.0f}ms vs 正则/内存 {re_:.0f}ms")
+    print("=" * 40)
+
+
+def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
+                   cache_dir_arg: str | None, keep_cache: bool, test_inactive: bool, tmp_root: Path) -> int:
+    """真实环境冒烟 + 性能检测。返回退出码（0 成功 / 1 失败）。"""
+    print("=== 真实环境冒烟（只读 + 性能检测）===")
+    if test_inactive:
+        # 耗时高提示：显式开启未激活测试时提醒，避免随意运行。
+        print("⚠ 已开启 --test-inactive：将构建含未激活 mod 的数据库（本机可能存在成百上千个"
+              "订阅未启用的创意工坊 mod），全量构建与模式切换耗时可达数十秒。")
+    else:
+        print("[info] 未激活 mod 测试默认关闭，仅测已激活内容；如需含未激活的性能拆分，"
+              "请显式传入 --test-inactive（耗时高）。")
+
+    game_dir = game_dir or pick_existing(GAME_DIR_CANDIDATES)
+    workshop_dir = workshop_dir or pick_existing(WORKSHOP_CANDIDATES)
+    if not game_dir:
+        print("错误: 未定位到 Rimworld 游戏目录，请用 --game-dir 显式指定。", file=sys.stderr)
         return 1
+    print(f"使用游戏目录: {game_dir}")
+    print(f"使用创意工坊: {workshop_dir or '（未找到，跳过）'}")
 
-    keep = args.keep
-    base = Path(tempfile.mkdtemp(prefix="rimworld-smoke-"))
-    cache_dir = base / "cache"  # 隔离 Def 数据库缓存（--def-db-cache-dir），避免污染真实 %LOCALAPPDATA%
-    # 指向不存在的用户数据目录：使伪造游戏目录的 Config/ModsConfig.xml 成为唯一激活配置来源，
-    # 保证阶段一/二的激活状态断言与本机真实用户数据目录无关（确定性）。
-    user_data_dir = base / "no-user-data"
+    base = Path(tempfile.mkdtemp(prefix="rimworld-real-smoke-", dir=tmp_root))
+    cache_dir = Path(cache_dir_arg).resolve() if cache_dir_arg else base / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    print(f"SQLite 缓存目录: {cache_dir}（{'保留' if keep_cache else '结束后删除'}）\n")
+
     proc = None
     stderr_lines: list[str] = []
+    perf: list[tuple[str, float]] = []
+    t_run = time.perf_counter()  # 真实环境冒烟总耗时计时起点（含两个会话）
     try:
-        mock = MockRimworld(base)
-        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
+        # 会话一：全量构建 → 缓存命中 → 查询。
+        t_sess1 = t_run
+        proc, stderr_lines = start_real_server(exe, game_dir, workshop_dir, cache_dir)
         client = McpClient(proc)
-        run_smoke(client, mock)          # 阶段一（既有断言不变）
-        run_def_db_smoke(client)         # 阶段二：5 个新工具
+        handshake(client)
+        tools = client.request("tools/list").get("tools", [])
+        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
+        print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具\n--- 会话一：初始化与查询 ---")
+        prev = session_initialize_and_queries(client, perf, test_inactive)
+        t_sess1_end = time.perf_counter()
+
+        # 结束会话一。
         proc.terminate()
-        proc.wait(timeout=10)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
         proc = None
-        run_incremental_smoke(exe, mock, cache_dir, user_data_dir)  # 阶段二：增量冒烟（改 XML + 重启服务，复用缓存目录）
-        print("\n冒烟测试全部通过 ✓")
+
+        # 会话二：重启后懒加载（缓存命中）。
+        t_sess2 = time.perf_counter()
+        perf2 = session_restart_lazy_load(exe, game_dir, workshop_dir, cache_dir, prev["parentName"], test_inactive)
+        perf.extend(perf2)
+        t_sess2_end = time.perf_counter()
+
+        sess1_ms = (t_sess1_end - t_sess1) * 1000
+        sess2_ms = (t_sess2_end - t_sess2) * 1000
+        total_ms = (t_sess2_end - t_run) * 1000
+        print("\n===== 总耗时（真实环境冒烟）=====")
+        print(f"  会话一（初始化与查询）: {sess1_ms / 1000:6.1f}s（{sess1_ms:6.0f}ms）")
+        print(f"  会话二（重启后懒加载）: {sess2_ms / 1000:6.1f}s（{sess2_ms:6.0f}ms）")
+        print(f"  合计:                  {total_ms / 1000:6.1f}s（{total_ms:6.0f}ms）")
+        print_perf(perf)
+        print("\n真实环境冒烟测试全部通过 ✓")
         return 0
     except CheckFailed as ex:
-        print(f"\n冒烟测试失败 ✗: {ex}", file=sys.stderr)
+        print(f"\n真实环境冒烟测试失败 ✗: {ex}", file=sys.stderr)
         if stderr_lines:
-            print("--- 服务器 stderr ---", file=sys.stderr)
+            print("--- 服务器 stderr（最近 20 行）---", file=sys.stderr)
             print("\n".join(stderr_lines[-20:]), file=sys.stderr)
-        if keep:
-            print(f"临时目录已保留: {base}", file=sys.stderr)
         return 1
-    except Exception as ex:  # 网络/IO 等意外错误
-        print(f"冒烟测试异常 ✗: {ex!r}", file=sys.stderr)
-        if keep:
-            print(f"临时目录已保留: {base}", file=sys.stderr)
+    except Exception as ex:
+        print(f"\n真实环境冒烟测试异常 ✗: {ex!r}", file=sys.stderr)
+        if stderr_lines:
+            print("--- 服务器 stderr（最近 20 行）---", file=sys.stderr)
+            print("\n".join(stderr_lines[-20:]), file=sys.stderr)
         return 1
     finally:
         if proc is not None:
@@ -660,8 +976,99 @@ def main() -> int:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        if not keep_cache:
+            shutil.rmtree(base, ignore_errors=True)
+        else:
+            print(f"缓存目录已保留: {cache_dir}")
+
+
+def run_offline_smoke(exe: Path, keep: bool, tmp_root: Path) -> None:
+    """离线伪造目录冒烟：仅执行需要修改文件的测试（增量冒烟），失败时抛 CheckFailed。"""
+    print("=== 离线冒烟（伪造目录：仅需修改文件的增量测试）===")
+    base = Path(tempfile.mkdtemp(prefix="rimworld-smoke-", dir=tmp_root))
+    cache_dir = base / "cache"          # 隔离 Def 数据库缓存（--def-db-cache-dir），避免污染真实 %LOCALAPPDATA%
+    # 指向不存在的用户数据目录：使伪造游戏目录的 Config/ModsConfig.xml 成为唯一激活配置来源。
+    user_data_dir = base / "no-user-data"
+    try:
+        mock = MockRimworld(base)
+        run_incremental_smoke(exe, mock, cache_dir, user_data_dir)
+        print("离线增量冒烟通过 ✓")
+    except CheckFailed:
+        if keep:
+            print(f"离线冒烟临时目录已保留: {base}", file=sys.stderr)
+        raise
+    finally:
         if not keep:
             shutil.rmtree(base, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RimworldDataServer 冒烟测试（离线增量冒烟 + 真实环境冒烟）")
+    parser.add_argument("--exe", help="RimworldDataServer.exe 路径（默认取 Release 构建产物）")
+    parser.add_argument("--build", action="store_true", help="先执行 dotnet build -c Release")
+    parser.add_argument("--offline-only", action="store_true",
+                        help="仅执行离线增量冒烟（需修改文件的测试，不依赖游戏安装）")
+    parser.add_argument("--real-only", action="store_true", help="仅执行真实环境冒烟（默认与离线增量冒烟一起执行）")
+    parser.add_argument("--keep", action="store_true", help="离线冒烟失败时保留临时伪造目录")
+    parser.add_argument("--game-dir", help="Rimworld 游戏目录（真实环境；默认自动探测常见路径）")
+    parser.add_argument("--workshop-dir", help="创意工坊目录 steamapps/workshop/content/294100（真实环境；默认自动探测）")
+    parser.add_argument("--cache-dir", help="真实环境 SQLite 缓存目录（默认 scripts 下临时目录）")
+    parser.add_argument("--keep-cache", action="store_true", help="真实环境结束时保留缓存目录（复跑可观察 cache-hit）")
+    parser.add_argument("--tmp-dir", help="临时目录父目录（离线伪造目录 / 真实环境缓存默认置于 scripts 目录）")
+    parser.add_argument("--test-inactive", action="store_true",
+                        help="真实环境启用未激活 mod 测试：includeInactive=true 全量构建 + 激活/未激活性能拆分对比"
+                             "+ 查询隔离（默认关闭；含大量未激活 mod 时耗时可达数十秒）")
+    args = parser.parse_args()
+
+    # 临时目录父目录：默认 scripts 目录，可用 --tmp-dir 覆盖。
+    tmp_root = Path(args.tmp_dir).resolve() if args.tmp_dir else SCRIPTS_DIR
+    tmp_root.mkdir(parents=True, exist_ok=True)
+
+    # 终端输出同时写入 scripts/smoke_test.log（每次运行覆盖）。
+    log_path = SCRIPTS_DIR / "smoke_test.log"
+    log_file = open(log_path, "w", encoding="utf-8")
+    _orig_out, _orig_err = sys.stdout, sys.stderr
+    sys.stdout = Tee(_orig_out, log_file)
+    sys.stderr = Tee(_orig_err, log_file)
+    print(f"终端输出已同时写入日志: {log_path}")
+    print(f"临时目录父目录: {tmp_root}")
+    t_main = time.perf_counter()  # 脚本总耗时计时起点
+    try:
+        if args.build:
+            print("正在构建 RimworldDataServer...")
+            result = subprocess.run(["dotnet", "build", "RimworldDataServer.slnx", "-c", "Release"],
+                                    cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+            if result.stdout:
+                print(result.stdout, end="")
+            if result.stderr:
+                print(result.stderr, end="", file=sys.stderr)
+
+        exe = Path(args.exe).resolve() if args.exe else DEFAULT_EXE.resolve()
+        if not exe.exists():
+            print(f"错误: 未找到 {exe}。请先构建（--build 或 dotnet build RimworldDataServer.slnx -c Release）。",
+                  file=sys.stderr)
+            return 1
+
+        if not args.real_only:
+            run_offline_smoke(exe, args.keep, tmp_root)
+        if not args.offline_only:
+            rc = run_real_smoke(exe, args.game_dir, args.workshop_dir, args.cache_dir,
+                                args.keep_cache, args.test_inactive, tmp_root)
+            if rc != 0:
+                return rc
+        print(f"\n冒烟测试全部通过 ✓（脚本总耗时 {time.perf_counter() - t_main:.1f}s）")
+        return 0
+    except CheckFailed as ex:
+        print(f"\n冒烟测试失败 ✗: {ex}（脚本总耗时 {time.perf_counter() - t_main:.1f}s）", file=sys.stderr)
+        return 1
+    except Exception as ex:
+        print(f"\n冒烟测试异常 ✗: {ex!r}（脚本总耗时 {time.perf_counter() - t_main:.1f}s）", file=sys.stderr)
+        return 1
+    finally:
+        # 先还原 stdout/stderr 再关闭日志，避免解释器退出时 flush 已关闭的文件。
+        sys.stdout = _orig_out
+        sys.stderr = _orig_err
+        log_file.close()
 
 
 if __name__ == "__main__":
