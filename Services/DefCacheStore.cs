@@ -585,7 +585,7 @@ public sealed class DefCacheStore
     }
 
     /// <summary>
-    /// 重写该版本的补丁关联索引（patch_defs/patch_types）：先删后按 db.Patches 重插。
+    /// 重写该版本的补丁行与关联索引（patches/patch_defs/patch_types）：先删后按 db.Patches 重插。
     /// 文件级增量路径 changed 补丁由 ParseFiles 产出空关联，须按全量 defs 重算（recompute）后落库，
     /// 保证后续 cache-hit 读到正确关联；patch_id 按 db.Patches 顺序从 1 分配（与全量 InsertPatches 一致）。
     /// </summary>
@@ -608,6 +608,13 @@ public sealed class DefCacheStore
             {
                 del.Transaction = tx;
                 del.CommandText = "DELETE FROM patch_types WHERE version = $version";
+                del.Parameters.AddWithValue("$version", version);
+                del.ExecuteNonQuery();
+            }
+            using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM patches WHERE version = $version";
                 del.Parameters.AddWithValue("$version", version);
                 del.ExecuteNonQuery();
             }

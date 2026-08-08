@@ -102,7 +102,8 @@ public class DefToolsTests : IDisposable
     [Fact]
     public void InitializeDefDatabase_FirstFull_SecondCacheHit_ForceRefreshFull()
     {
-        var json = InitializeDefDatabaseTool.InitializeDefDatabase();
+        // verbose=true 输出完整详情（patchFileCount/typeCount/buildDurationMs/activeModsKnown/cachePath 仅 verbose 返回）。
+        var json = InitializeDefDatabaseTool.InitializeDefDatabase(verbose: true);
         using var doc = JsonDocument.Parse(json);
 
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
@@ -126,10 +127,12 @@ public class DefToolsTests : IDisposable
         // 全量构建时文件变化列表不输出。
         Assert.False(data.TryGetProperty("changedFiles", out _));
 
-        // 再次调用：指纹一致 → cache-hit，无变化文件列表。
+        // 再次调用：指纹一致 → cache-hit，无变化文件列表；默认输出仅含 LLM 摘要（无 verbose 字段）。
         var second = JsonDocument.Parse(InitializeDefDatabaseTool.InitializeDefDatabase());
         Assert.Equal("cache-hit", second.RootElement.GetProperty("data").GetProperty("updateMode").GetString());
         Assert.Equal(5, second.RootElement.GetProperty("data").GetProperty("defCount").GetInt32());
+        Assert.False(second.RootElement.GetProperty("data").TryGetProperty("cachePath", out _),
+            "默认输出不应含 verbose 字段 cachePath");
         second.Dispose();
 
         // forceRefresh=true → 全量重建。

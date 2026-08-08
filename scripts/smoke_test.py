@@ -192,6 +192,7 @@ class MockRimworld:
         # --- 阶段二：Def 数据库数据 -------------------------------------------------
         # 游戏内容包 Core（About + Defs + Patches）：模板 BaseMeleeWeapon（Name/label/statBases）
         # + 2 个 ThingDef（MeleeWeapon_Knife / MeleeWeapon_Sword），statBases 供继承合并断言。
+        # defName 用子元素形式（与真实 1.6 游戏数据一致；XPath 谓词 [defName="X"] 仅匹配子元素）。
         self._write(g / "Data" / "Core" / "About" / "About.xml", self._about("Core", "ludeon.rimworld"))
         self._write(
             g / "Data" / "Core" / "Defs" / "ThingDefs_Weapons.xml",
@@ -203,10 +204,15 @@ class MockRimworld:
             "      <MoveSpeed>5</MoveSpeed>\n"
             "    </statBases>\n"
             "  </ThingDef>\n"
-            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Knife">\n'
+            '  <ThingDef ParentName="BaseMeleeWeapon">\n'
+            "    <defName>MeleeWeapon_Knife</defName>\n"
             "    <label>knife</label>\n"
+            "    <statBases>\n"
+            "      <MoveSpeed>5</MoveSpeed>\n"
+            "    </statBases>\n"
             "  </ThingDef>\n"
-            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Sword">\n'
+            '  <ThingDef ParentName="BaseMeleeWeapon">\n'
+            "    <defName>MeleeWeapon_Sword</defName>\n"
             "    <label>sword</label>\n"
             "    <statBases>\n"
             "      <MoveSpeed>4</MoveSpeed>\n"
@@ -241,7 +247,8 @@ class MockRimworld:
             g / "Mods" / "ModA" / "Defs" / "Override.xml",
             '<?xml version="1.0" encoding="utf-8"?>\n'
             "<Defs>\n"
-            '  <ThingDef ParentName="BaseMeleeWeapon" defName="MeleeWeapon_Knife">\n'
+            '  <ThingDef ParentName="BaseMeleeWeapon">\n'
+            "    <defName>MeleeWeapon_Knife</defName>\n"
             "    <label>knife mk2</label>\n"
             "  </ThingDef>\n"
             "</Defs>\n",
@@ -454,7 +461,8 @@ def run_def_db_smoke(client: McpClient) -> None:
     print("--- 阶段二：Def 数据数据库 ---")
 
     # initialize_def_database：首次 full → 再次 cache-hit。
-    payload = call_tool(client, "initialize_def_database")
+    # verbose=true 输出完整详情（cachePath/activeModsKnown 等仅 verbose 返回）。
+    payload = call_tool(client, "initialize_def_database", {"verbose": True})
     check(payload["status"] == "ok", "initialize_def_database 应成功")
     data = payload["data"]
     check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
@@ -462,12 +470,17 @@ def run_def_db_smoke(client: McpClient) -> None:
     check(data["defCount"] > 0, f"defCount 应 > 0，实际: {data['defCount']}")
     check(bool(data["cachePath"]), "cachePath 不应为空")
     check(isinstance(data["activeModsKnown"], bool), "activeModsKnown 应为布尔值")
-    print("[ok] initialize_def_database（首次 full）")
+    check("timings" in data and "buildDurationMs" in data, "verbose 输出应含 timings 与 buildDurationMs")
+    print("[ok] initialize_def_database（首次 full，verbose=true）")
 
+    # 默认输出契约：不带 verbose 时仅返回 LLM 关心的摘要（含 defCount，不含 cachePath 等详情）。
     payload = call_tool(client, "initialize_def_database")
     data = payload["data"]
     check(data["updateMode"] == "cache-hit", f"再次初始化应为 cache-hit，实际: {data['updateMode']}")
-    print("[ok] initialize_def_database（再次 cache-hit）")
+    check(data["defCount"] > 0, "默认摘要应含 defCount")
+    for key in ("cachePath", "activeModsKnown", "buildDurationMs", "timings", "typeCount"):
+        check(key not in data, f"默认摘要不应含 verbose 字段 {key}")
+    print("[ok] initialize_def_database（再次 cache-hit，默认仅输出 LLM 摘要）")
 
     # get_def_data(defName)：ModA 覆盖 Core → label "knife mk2"，父链/深度/来源/补丁数，
     # xml 含从模板继承的 statBases（继承合并）与 ModA 的 label。

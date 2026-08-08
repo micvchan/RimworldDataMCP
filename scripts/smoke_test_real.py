@@ -140,6 +140,20 @@ def ok(payload: dict, name: str) -> dict:
     return payload["data"]
 
 
+def format_timings(data: dict) -> str:
+    """提取 initialize_def_database（verbose=true）响应中的各阶段耗时（服务端，ms）供显示。"""
+    t = data.get("timings") or {}
+    parts = [
+        f"discover={t.get('discoverMs', 0)}ms",
+        f"parse={t.get('parseMs', 0)}ms",
+        f"index={t.get('indexMs', 0)}ms",
+        f"cacheRead={t.get('cacheReadMs', 0)}ms",
+        f"cacheWrite={t.get('cacheWriteMs', 0)}ms",
+        f"diff={t.get('diffMs', 0)}ms",
+    ]
+    return " ".join(parts)
+
+
 def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, float]], test_inactive: bool) -> dict:
     """会话一：forceRefresh 全量构建 → cache-hit → 各查询工具（含耗时检测）。
 
@@ -172,9 +186,10 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         inact_w = sum(1 for m in mods if not m.get("isActive") and m.get("source") == "Workshop")
 
         # 公平对比：上方 inc 已全量解析过（JIT/SQLite 已预热），此处两次 forceRefresh 均为 warm。
+        # verbose=true：拆分对比需 typeCount/patchFileCount，且可显示各阶段耗时。
         (all_warm, ms_all) = measure("forceRefresh 含未激活(warm) 全量构建", perf,
                                      lambda: ok(call_tool(client, "initialize_def_database",
-                                                          {"includeInactive": True, "forceRefresh": True}),
+                                                          {"includeInactive": True, "forceRefresh": True, "verbose": True}),
                                                 "initialize_def_database(includeInactive=true, forceRefresh)"))
         check(all_warm["defCount"] >= inc_count,
               f"含未激活 defCount({all_warm['defCount']}) 应 >= 首次 inc({inc_count})")
@@ -183,14 +198,19 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
               "如需含未激活的全量构建与性能拆分，请显式传入 --test-inactive（耗时高）。")
 
     # --- 初始化：全量构建（仅激活，forceRefresh 保证确定性；warm）---
+    # verbose=true：断言 typeCount/cachePath，并显示各阶段耗时（discover/parse/index/cacheRead/cacheWrite/diff）。
     (data, ms_full) = measure("forceRefresh 仅激活(warm) 全量构建", perf,
-                              lambda: ok(call_tool(client, "initialize_def_database", {"forceRefresh": True}),
+                              lambda: ok(call_tool(client, "initialize_def_database",
+                                                   {"forceRefresh": True, "verbose": True}),
                                          "initialize_def_database(forceRefresh=true)"))
     check(data["updateMode"] == "full", f"forceRefresh 后应为 full，实际: {data['updateMode']}")
     check(data["defCount"] > 0, "真实数据 defCount 应大于 0")
     check(data["contentPackCounts"]["game"] >= 1, "游戏内容包数应 >= 1")
     check(data["typeCount"] > 0, "typeCount 应大于 0")
     check(str(data["cachePath"]).endswith("defdb.db"), "cachePath 应指向 defdb.db")
+    print(f"[ok] initialize_def_database(forceRefresh=true) updateMode={data['updateMode']} "
+          f"defCount={data['defCount']} 服务端buildDurationMs={data['buildDurationMs']} "
+          f"阶段[{format_timings(data)}] 墙钟={ms_full:.0f}ms")
     if test_inactive:
         # 仅激活的 defCount 应不超过含未激活的 defCount（存在未激活内容时严格更小）。
         check(data["defCount"] <= all_warm["defCount"],
@@ -222,13 +242,14 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
               "includeInactive=true 后查询结果应与仅激活一致（查询默认只查已激活内容）")
         print(f"[ok] 查询隔离：includeInactive=true 初始化后，查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
 
-    # --- 初始化：缓存命中（同一进程内再次调用）---
+    # --- 初始化：缓存命中（同一进程内再次调用；verbose=true 显示服务端各阶段耗时）---
     (data2, ms_hit) = measure("initialize() 缓存命中(cache-hit)", perf,
-                              lambda: ok(call_tool(client, "initialize_def_database"), "initialize_def_database"))
+                              lambda: ok(call_tool(client, "initialize_def_database", {"verbose": True}),
+                                         "initialize_def_database"))
     check(data2["updateMode"] == "cache-hit", f"二次初始化应为 cache-hit，实际: {data2['updateMode']}")
     check(ms_hit < ms_full, f"cache-hit 应快于 full（full={ms_full:.0f}ms, hit={ms_hit:.0f}ms）")
     print(f"[ok] initialize_def_database（cache-hit）服务端buildDurationMs={data2['buildDurationMs']} "
-          f"墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
+          f"阶段[{format_timings(data2)}] 墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
 
     # --- get_def_data（defName 模式）---
     (d, ms) = measure(f"get_def_data(defName={KNOWN_DEF})", perf,
@@ -472,6 +493,7 @@ def main() -> int:
     proc = None
     stderr_lines: list[str] = []
     perf: list[tuple[str, float]] = []
+    t_run = time.perf_counter()  # 脚本总耗时计时起点（含两个会话）
     try:
         # 会话一：全量构建 → 缓存命中 → 查询。
         proc, stderr_lines = start_server(exe, game_dir, workshop_dir, cache_dir)
@@ -494,6 +516,8 @@ def main() -> int:
         perf2 = session_restart_lazy_load(exe, game_dir, workshop_dir, cache_dir, prev["parentName"], args.test_inactive)
         perf.extend(perf2)
 
+        total_ms = (time.perf_counter() - t_run) * 1000
+        print(f"\n===== 总耗时 ===== 会话一 + 会话二共 {total_ms / 1000:.1f}s（{total_ms:.0f}ms）")
         print_perf(perf)
         print("\n真实环境冒烟测试全部通过 ✓")
         return 0
