@@ -53,7 +53,8 @@ public sealed class DefCatalogService
     {
         lock (_gate)
         {
-            var discovery = Discover(version, includeInactive);
+            var timings = new BuildTimings();
+            var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
             var versionKey = discovery.VersionKey;
             _lastParsedFiles = null;
             var sw = Stopwatch.StartNew();
@@ -67,8 +68,8 @@ public sealed class DefCatalogService
             {
                 // 丢弃内存缓存 → 全量构建 → 重写缓存文件。
                 _databases.Remove(DbCacheKey(versionKey, includeInactive));
-                (db, _) = BuildFromDiscovery(discovery);
-                _cacheStore?.WriteFull(versionKey, db, activeModsKnown);
+                (db, _) = BuildFromDiscovery(discovery, timings);
+                timings.Measure(ref timings.CacheWriteMs, () => { _cacheStore?.WriteFull(versionKey, db, activeModsKnown); });
                 updateMode = "full";
                 _lastParsedFiles = AllFileKeys(discovery);
             }
@@ -76,18 +77,18 @@ public sealed class DefCatalogService
             {
                 try
                 {
-                    var storedFp = _cacheStore.TryReadStoredFingerprint(versionKey);
+                    var storedFp = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.TryReadStoredFingerprint(versionKey));
                     if (storedFp == null)
                     {
                         // 缓存存在但指纹不可读（损坏/schema 不兼容）→ 全量重建。
-                        (db, _) = BuildFromDiscovery(discovery);
-                        _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                        (db, _) = BuildFromDiscovery(discovery, timings);
+                        timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.WriteFull(versionKey, db, activeModsKnown));
                         updateMode = "full";
                         _lastParsedFiles = AllFileKeys(discovery);
                     }
                     else
                     {
-                        var diff = DiffFingerprints(storedFp, discovery.Fingerprint);
+                        var diff = timings.Measure(ref timings.DiffMs, () => DiffFingerprints(storedFp, discovery.Fingerprint));
                         var packOrderChanged = !SequenceEqualsIgnoreCase(storedFp.ContentPackOrder, discovery.Fingerprint.ContentPackOrder);
                         var activeOrderChanged = !SequenceEqualsIgnoreCase(storedFp.ActiveOrder, discovery.Fingerprint.ActiveOrder);
                         var filesChanged = diff.Changed.Count > 0 || diff.Added.Count > 0 || diff.Removed.Count > 0;
@@ -95,21 +96,21 @@ public sealed class DefCatalogService
                         if (!filesChanged && !packOrderChanged && !activeOrderChanged)
                         {
                             // cache-hit：指纹完全一致，不解析任何文件，直接从行重建。
-                            var rows = _cacheStore.ReadAllRows(versionKey);
-                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                            var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
+                            db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
-                                recomputePatchMatches: false);
+                                recomputePatchMatches: false));
                             updateMode = "cache-hit";
                             _lastParsedFiles = null;
                         }
                         else if (!filesChanged)
                         {
                             // 索引级更新：仅内容包集合/顺序或 activeOrder 变化，不解析 XML。
-                            var rows = _cacheStore.ReadAllRows(versionKey);
-                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                            var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
+                            db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
-                                recomputePatchMatches: false);
-                            _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
+                                recomputePatchMatches: false));
+                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
                             updateMode = "incremental";
                             _lastParsedFiles = null;
                         }
@@ -118,16 +119,16 @@ public sealed class DefCatalogService
                             // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引与 FTS。
                             // changed 补丁由 ParseFiles 产生空关联，须按全量 defs 重算（recompute=true），
                             // 并重写持久化补丁索引（ApplyFileChanges 写入的是空关联）。
-                            var (changes, languages) = BuildFileChanges(discovery, diff);
-                            _cacheStore.ApplyFileChanges(versionKey, changes, languages);
-                            var rows = _cacheStore.ReadAllRows(versionKey);
-                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                            var (changes, languages) = BuildFileChanges(discovery, diff, timings);
+                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(versionKey, changes, languages));
+                            var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
+                            db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
-                                recomputePatchMatches: true);
-                            _cacheStore.RebuildPatchIndex(versionKey, db.Patches);
-                            _cacheStore.RebuildFts(versionKey, db.EffectiveDefs);
+                                recomputePatchMatches: true));
+                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
+                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildFts(versionKey, db.EffectiveDefs));
                             if (packOrderChanged || activeOrderChanged)
-                                _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
+                                timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
                             updateMode = "incremental";
                             changedFiles = diff.Changed.Select(f => f.Key).ToList();
                             addedFiles = diff.Added.Select(f => f.Key).ToList();
@@ -139,15 +140,15 @@ public sealed class DefCatalogService
                 catch (SqliteException)
                 {
                     // 缓存操作失败（损坏）→ 全量构建兜底。
-                    (db, _) = BuildFromDiscovery(discovery);
-                    _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                    (db, _) = BuildFromDiscovery(discovery, timings);
+                    timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.WriteFull(versionKey, db, activeModsKnown));
                     updateMode = "full";
                     _lastParsedFiles = AllFileKeys(discovery);
                 }
                 catch (IOException)
                 {
-                    (db, _) = BuildFromDiscovery(discovery);
-                    _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                    (db, _) = BuildFromDiscovery(discovery, timings);
+                    timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.WriteFull(versionKey, db, activeModsKnown));
                     updateMode = "full";
                     _lastParsedFiles = AllFileKeys(discovery);
                 }
@@ -155,8 +156,9 @@ public sealed class DefCatalogService
             else
             {
                 // 无缓存存储 / 该版本无缓存 → 全量构建；有存储则写入。
-                (db, _) = BuildFromDiscovery(discovery);
-                _cacheStore?.WriteFull(versionKey, db, activeModsKnown);
+                (db, _) = BuildFromDiscovery(discovery, timings);
+                if (_cacheStore != null)
+                    timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.WriteFull(versionKey, db, activeModsKnown));
                 updateMode = "full";
                 _lastParsedFiles = AllFileKeys(discovery);
             }
@@ -181,6 +183,7 @@ public sealed class DefCatalogService
                 KeyedCount = db.Stats.KeyedCount,
                 DefInjectedCount = db.Stats.DefInjectedCount,
                 BuildDurationMs = sw.ElapsedMilliseconds,
+                Timings = timings,
                 ChangedFiles = changedFiles,
                 AddedFiles = addedFiles,
                 RemovedFiles = removedFiles,
@@ -1644,13 +1647,14 @@ public sealed class DefCatalogService
         return BuildFromDiscovery(discovery);
     }
 
-    private (DefDatabase Db, bool ActiveModsKnown) BuildFromDiscovery(BuildDiscoveryResult discovery)
+    private (DefDatabase Db, bool ActiveModsKnown) BuildFromDiscovery(BuildDiscoveryResult discovery, BuildTimings? timings = null)
     {
-        var parsed = ParseFiles(discovery, discovery.Fingerprint.Files);
-        var db = BuildDefDatabase(discovery.VersionKey, discovery.Packs,
+        timings ??= new BuildTimings();
+        var parsed = timings.Measure(ref timings.ParseMs, () => ParseFiles(discovery, discovery.Fingerprint.Files));
+        var db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(discovery.VersionKey, discovery.Packs,
             parsed.Defs.ToArray(), parsed.Templates.ToArray(), parsed.Patches.ToArray(),
             discovery.Fingerprint, discovery.InstalledOrActive, parsed.Localization,
-            recomputePatchMatches: true);
+            recomputePatchMatches: true));
         foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
         return (db, discovery.ActiveModsKnown);
     }
@@ -1682,7 +1686,7 @@ public sealed class DefCatalogService
         return new FileDiff(changed, added, removed);
     }
 
-    private (List<FileChange> Changes, List<LanguageRecord> Languages) BuildFileChanges(BuildDiscoveryResult discovery, FileDiff diff)
+    private (List<FileChange> Changes, List<LanguageRecord> Languages) BuildFileChanges(BuildDiscoveryResult discovery, FileDiff diff, BuildTimings? timings = null)
     {
         var filesToParse = new List<FileFingerprint>();
         filesToParse.AddRange(diff.Changed);
@@ -1692,7 +1696,8 @@ public sealed class DefCatalogService
         var languages = new List<LanguageRecord>();
         if (filesToParse.Count > 0)
         {
-            var parsed = ParseFiles(discovery, filesToParse);
+            timings ??= new BuildTimings();
+            var parsed = timings.Measure(ref timings.ParseMs, () => ParseFiles(discovery, filesToParse));
             languages = parsed.Localization.Languages;
 
             var defsByFile = new Dictionary<(string PackId, string File), List<DefRecord>>(PackFileComparer.Instance);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -345,6 +346,9 @@ public sealed record DefDatabaseState
     public required int DefInjectedCount { get; init; }
     public required long BuildDurationMs { get; init; }
 
+    /// <summary>初始化各阶段耗时（毫秒）：discover/parse/index/cacheRead/cacheWrite/diff。</summary>
+    public required BuildTimings Timings { get; init; }
+
     /// <summary>增量时报告（相对路径）。</summary>
     public List<string>? ChangedFiles { get; init; }
 
@@ -352,6 +356,43 @@ public sealed record DefDatabaseState
     public List<string>? RemovedFiles { get; init; }
     public required string CachePath { get; init; }
     public required bool ActiveModsKnown { get; init; }
+}
+
+/// <summary>Initialize 各阶段耗时（毫秒）的累加器；Measure 在调用前起表、返回后累加到对应阶段。</summary>
+public sealed class BuildTimings
+{
+    /// <summary>内容包发现 + 生效文件收集（仅 stat，不解析 XML）。</summary>
+    public long DiscoverMs;
+
+    /// <summary>XML 并行解析（Defs/Patches/Languages → 记录）。</summary>
+    public long ParseMs;
+
+    /// <summary>BuildDefDatabase：继承注册 + 父链/label + 索引构建。</summary>
+    public long IndexMs;
+
+    /// <summary>SQLite 缓存读取（指纹 / 行）。</summary>
+    public long CacheReadMs;
+
+    /// <summary>SQLite 缓存写入（全量 / 增量 / 重建 FTS 与补丁索引）。</summary>
+    public long CacheWriteMs;
+
+    /// <summary>缓存指纹 diff（changed/added/removed 文件判定）。</summary>
+    public long DiffMs;
+
+    internal T Measure<T>(ref long field, Func<T> action)
+    {
+        var sw = Stopwatch.StartNew();
+        var result = action();
+        field += sw.ElapsedMilliseconds;
+        return result;
+    }
+
+    internal void Measure(ref long field, Action action)
+    {
+        var sw = Stopwatch.StartNew();
+        action();
+        field += sw.ElapsedMilliseconds;
+    }
 }
 
 /// <summary>get_def_patches 结果。</summary>
