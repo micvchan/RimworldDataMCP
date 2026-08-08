@@ -77,6 +77,9 @@ public sealed record DefRecord
     /// <summary>节点原始 XML 字符串（持久化/惰性解析用）。</summary>
     public required string RawXml { get; init; }
 
+    /// <summary>包内文件内节点序号（解析/持久化用，与模板共用同一序号以还原文档顺序）。</summary>
+    internal int Seq { get; set; }
+
     /// <summary>惰性解析的节点 XML：首次访问时从 RawXml 解析（线程安全）；构建期可直接赋值。</summary>
     public XElement? Node
     {
@@ -137,7 +140,13 @@ public sealed record TemplateRecord
 
     public bool IsAbstract { get; init; }
 
+    /// <summary>MayRequire 属性原文（仅记录；继承注册判定用）。</summary>
+    public string? MayRequire { get; init; }
+
     public required string RawXml { get; init; }
+
+    /// <summary>包内文件内节点序号（解析/持久化用，与 Def 共用同一序号以还原文档顺序）。</summary>
+    internal int Seq { get; set; }
 
     /// <summary>惰性解析的节点 XML：首次访问时从 RawXml 解析（线程安全）；构建期可直接赋值。</summary>
     public XElement? Node

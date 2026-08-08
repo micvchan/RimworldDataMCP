@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.Data.Sqlite;
 
 namespace RimworldDataServer.Services;
 
@@ -10,6 +11,9 @@ namespace RimworldDataServer.Services;
 /// Def 数据库构建管线 + 查询 API：按游戏版本构建并缓存 Def 数据库
 /// （统一内容包系统：游戏包 + 本地 mod + 创意工坊 mod；统一加载顺序由 ModsConfig 决定），
 /// 提供 Def/模板/补丁查询、搜索、按类型列出与继承合并解析。
+/// 构建管线 = Discover（内容包/文件发现，仅 stat）→ ParseFiles（并行解析 XML → 记录）
+/// → BuildDefDatabase（记录 → 继承注册 + 索引，幂等）；Initialize 接入 SQLite 缓存
+/// （cache-hit / 文件级增量 / 索引级增量 / forceRefresh 全量）。
 /// </summary>
 public sealed class DefCatalogService
 {
@@ -18,35 +22,140 @@ public sealed class DefCatalogService
 
     private readonly RimworldLocator _locator;
     private readonly ModCatalogService _catalog;
+    private readonly DefCacheStore? _cacheStore;
     private readonly object _gate = new();
     private readonly Dictionary<string, DefDatabase> _databases = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<DefRecord, DefDatabase> _defOwners = new(ReferenceEqualityComparer.Instance);
+    private IReadOnlyList<string>? _lastParsedFiles;
 
-    public DefCatalogService(RimworldLocator locator, ModCatalogService catalog, object? cacheStore = null)
+    public DefCatalogService(RimworldLocator locator, ModCatalogService catalog, DefCacheStore? cacheStore = null)
     {
         _locator = locator;
         _catalog = catalog;
-        _ = cacheStore; // Task 4 预留：SQLite 持久化存储；本期忽略。
+        _cacheStore = cacheStore;
     }
 
+    /// <summary>本次 Initialize 实际解析的文件相对路径（cache-hit / 索引级更新为 null；全量为全部文件键）。</summary>
+    internal IReadOnlyList<string>? LastParsedFiles => _lastParsedFiles;
+
     /// <summary>
-    /// 初始化指定版本的 Def 数据库。
-    /// 本期实现：全量构建（updateMode="full"）；缓存感知逻辑由 Task 4 替换。
+    /// 初始化指定版本的 Def 数据库：缓存命中直接加载（cache-hit），文件级变化增量更新（incremental），
+    /// 未命中/损坏/forceRefresh 全量构建并写入缓存（full）。
     /// </summary>
     public DefDatabaseState Initialize(string? version = null, bool includeInactive = false, bool forceRefresh = false)
     {
-        var key = ResolveVersionKey(version);
         lock (_gate)
         {
-            if (forceRefresh) _databases.Remove(key);
+            var discovery = Discover(version, includeInactive);
+            var versionKey = discovery.VersionKey;
+            _lastParsedFiles = null;
             var sw = Stopwatch.StartNew();
-            var (db, activeModsKnown) = BuildCore(version ?? "current", includeInactive);
+
+            DefDatabase db;
+            string updateMode;
+            List<string>? changedFiles = null, addedFiles = null, removedFiles = null;
+            var activeModsKnown = discovery.ActiveModsKnown;
+
+            if (forceRefresh)
+            {
+                // 丢弃内存缓存 → 全量构建 → 重写缓存文件。
+                _databases.Remove(versionKey);
+                (db, _) = BuildFromDiscovery(discovery);
+                _cacheStore?.WriteFull(versionKey, db, activeModsKnown);
+                updateMode = "full";
+                _lastParsedFiles = AllFileKeys(discovery);
+            }
+            else if (_cacheStore != null && _cacheStore.Has(versionKey))
+            {
+                try
+                {
+                    var storedFp = _cacheStore.TryReadStoredFingerprint(versionKey);
+                    if (storedFp == null)
+                    {
+                        // 缓存存在但指纹不可读（损坏/schema 不兼容）→ 全量重建。
+                        (db, _) = BuildFromDiscovery(discovery);
+                        _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                        updateMode = "full";
+                        _lastParsedFiles = AllFileKeys(discovery);
+                    }
+                    else
+                    {
+                        var diff = DiffFingerprints(storedFp, discovery.Fingerprint);
+                        var packOrderChanged = !SequenceEqualsIgnoreCase(storedFp.ContentPackOrder, discovery.Fingerprint.ContentPackOrder);
+                        var activeOrderChanged = !SequenceEqualsIgnoreCase(storedFp.ActiveOrder, discovery.Fingerprint.ActiveOrder);
+                        var filesChanged = diff.Changed.Count > 0 || diff.Added.Count > 0 || diff.Removed.Count > 0;
+
+                        if (!filesChanged && !packOrderChanged && !activeOrderChanged)
+                        {
+                            // cache-hit：指纹完全一致，不解析任何文件，直接从行重建。
+                            var rows = _cacheStore.ReadAllRows(versionKey);
+                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive);
+                            updateMode = "cache-hit";
+                            _lastParsedFiles = null;
+                        }
+                        else if (!filesChanged)
+                        {
+                            // 索引级更新：仅内容包集合/顺序或 activeOrder 变化，不解析 XML。
+                            var rows = _cacheStore.ReadAllRows(versionKey);
+                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive);
+                            _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
+                            updateMode = "incremental";
+                            _lastParsedFiles = null;
+                        }
+                        else
+                        {
+                            // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引与 FTS。
+                            var changes = BuildFileChanges(discovery, diff);
+                            _cacheStore.ApplyFileChanges(versionKey, changes);
+                            var rows = _cacheStore.ReadAllRows(versionKey);
+                            db = BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
+                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive);
+                            _cacheStore.RebuildFts(versionKey, db.EffectiveDefs);
+                            if (packOrderChanged || activeOrderChanged)
+                                _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental");
+                            updateMode = "incremental";
+                            changedFiles = diff.Changed.Select(f => f.Key).ToList();
+                            addedFiles = diff.Added.Select(f => f.Key).ToList();
+                            removedFiles = diff.Removed.Select(f => f.Key).ToList();
+                            _lastParsedFiles = diff.Changed.Concat(diff.Added).Select(f => f.Key).ToList();
+                        }
+                    }
+                }
+                catch (SqliteException)
+                {
+                    // 缓存操作失败（损坏）→ 全量构建兜底。
+                    (db, _) = BuildFromDiscovery(discovery);
+                    _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                    updateMode = "full";
+                    _lastParsedFiles = AllFileKeys(discovery);
+                }
+                catch (IOException)
+                {
+                    (db, _) = BuildFromDiscovery(discovery);
+                    _cacheStore.WriteFull(versionKey, db, activeModsKnown);
+                    updateMode = "full";
+                    _lastParsedFiles = AllFileKeys(discovery);
+                }
+            }
+            else
+            {
+                // 无缓存存储 / 该版本无缓存 → 全量构建；有存储则写入。
+                (db, _) = BuildFromDiscovery(discovery);
+                _cacheStore?.WriteFull(versionKey, db, activeModsKnown);
+                updateMode = "full";
+                _lastParsedFiles = AllFileKeys(discovery);
+            }
+
             sw.Stop();
-            _databases[key] = db;
+            _databases[versionKey] = db;
+            foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
+
             return new DefDatabaseState
             {
                 Version = db.Version,
-                UpdateMode = "full",
+                UpdateMode = updateMode,
                 GamePackCount = db.Stats.GamePackCount,
                 LocalPackCount = db.Stats.LocalPackCount,
                 WorkshopPackCount = db.Stats.WorkshopPackCount,
@@ -56,7 +165,10 @@ public sealed class DefCatalogService
                 PatchFileCount = db.Stats.PatchFileCount,
                 TypeCount = db.Stats.TypeCount,
                 BuildDurationMs = sw.ElapsedMilliseconds,
-                CachePath = DefaultCachePath(),
+                ChangedFiles = changedFiles,
+                AddedFiles = addedFiles,
+                RemovedFiles = removedFiles,
+                CachePath = _cacheStore?.CachePath ?? DefaultCachePath(),
                 ActiveModsKnown = activeModsKnown
             };
         }
@@ -278,10 +390,11 @@ public sealed class DefCatalogService
         => ResolveVersion(version).Key;
 
     // ------------------------------------------------------------------
-    // 构建管线
+    // 构建管线：Discover → ParseFiles → BuildDefDatabase
     // ------------------------------------------------------------------
 
-    private (DefDatabase Db, bool ActiveModsKnown) BuildCore(string? version, bool includeInactive)
+    /// <summary>内容包发现 + 统一排序 + 加载目录 + 生效文件收集（仅 stat，不解析 XML）。</summary>
+    internal BuildDiscoveryResult Discover(string? version, bool includeInactive)
     {
         var (key, target, versionString) = ResolveVersion(version);
         var catalog = _catalog.GetCatalog();
@@ -298,7 +411,7 @@ public sealed class DefCatalogService
         // ModsConfig.xml 无法读取（激活状态未知）时，loadFolders 的激活条件按「全部可加载」处理（与 ModCatalogService 一致）。
         var activePackageIds = catalog.ModsConfigPath != null ? catalog.ActivePackageIds : null;
 
-        // 2. 加载目录与文件收集。
+        // 2. 加载目录与文件收集（仅 stat）。
         var files = new List<PendingFile>();
         var seenFileKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in packEntries)
@@ -311,223 +424,6 @@ public sealed class DefCatalogService
                 CollectFolderFiles(entry.Pack, folder.Path, "Patches", isPatch: true, files, seenFileKeys);
             }
         }
-
-        // 3. 并行解析（受 CPU 数约束）；注册在主线程按稳定顺序进行。
-        var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
-        Parallel.ForEach(files, f =>
-        {
-            try
-            {
-                parsed[f.Path] = XDocument.Load(f.Path, LoadOptions.None);
-            }
-            catch (XmlException) { /* 损坏文件跳过 */ }
-            catch (IOException) { /* 读取失败跳过 */ }
-            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
-        });
-
-        var orderedFiles = files
-            .OrderBy(f => f.Pack.LoadOrder)
-            .ThenBy(f => f.Key, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var resolver = new XmlInheritanceResolver();
-        var defs = new List<DefRecord>();
-        var templates = new List<TemplateRecord>();
-        var templatesByName = new Dictionary<string, List<TemplateRecord>>(StringComparer.OrdinalIgnoreCase);
-        var patches = new List<PatchRecord>();
-        var patchesByDefName = new Dictionary<string, List<PatchRecord>>(StringComparer.OrdinalIgnoreCase);
-        var patchesByType = new Dictionary<string, List<PatchRecord>>(StringComparer.OrdinalIgnoreCase);
-
-        // 继承注册索引：(Name, sourceKey) → 记录（供父链/有效 label 解析用）。
-        var inheritLookup = new Dictionary<(string Name, string SourceKey), List<object>>(CaseInsensitivePairComparer.Instance);
-
-        // 4/5. Defs 解析 + 模板解析 + 继承注册。
-        foreach (var f in orderedFiles)
-        {
-            if (!parsed.TryGetValue(f.Path, out var doc)) continue;
-            var root = doc.Root;
-            if (root == null) continue;
-
-            if (f.IsPatch)
-            {
-                // 8. 补丁解析。
-                foreach (var op in root.Elements())
-                {
-                    if (op.Attribute("Class") == null) continue;
-                    var analysis = PatchXpathAnalyzer.Analyze(op);
-                    var patch = new PatchRecord
-                    {
-                        Operation = PatchXpathAnalyzer.ExtractOperationClass(op),
-                        Pack = f.Pack,
-                        File = f.Key,
-                        FilePath = f.Path,
-                        XPaths = analysis.XPaths,
-                        MatchedDefNames = analysis.DefNames,
-                        MatchedTypes = analysis.Types,
-                        RawXml = op.ToString()
-                    };
-                    patches.Add(patch);
-                    foreach (var defName in analysis.DefNames)
-                    {
-                        if (!patchesByDefName.TryGetValue(defName, out var list))
-                        {
-                            list = new List<PatchRecord>();
-                            patchesByDefName[defName] = list;
-                        }
-                        list.Add(patch);
-                    }
-                    foreach (var t in analysis.Types)
-                    {
-                        if (!patchesByType.TryGetValue(t, out var list))
-                        {
-                            list = new List<PatchRecord>();
-                            patchesByType[t] = list;
-                        }
-                        list.Add(patch);
-                    }
-                }
-                continue;
-            }
-
-            foreach (var node in root.Elements())
-            {
-                var defName = node.Attribute("defName")?.Value;
-                var name = node.Attribute("Name")?.Value;
-                var hasDefName = !string.IsNullOrEmpty(defName);
-                var hasName = !string.IsNullOrEmpty(name);
-                if (!hasDefName && !hasName) continue;
-
-                var ownLabel = node.Elements()
-                    .FirstOrDefault(e => string.Equals(e.Name.LocalName, "label", StringComparison.OrdinalIgnoreCase))?.Value;
-                var parentName = node.Attribute("ParentName")?.Value;
-                var isAbstract = string.Equals(node.Attribute("isAbstract")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-                var mayRequire = node.Attribute("MayRequire")?.Value;
-                var rawXml = node.ToString();
-
-                DefRecord? def = null;
-                TemplateRecord? template = null;
-
-                if (hasDefName)
-                {
-                    def = new DefRecord
-                    {
-                        DefName = defName!,
-                        Name = hasName ? name : null,
-                        Type = node.Name.LocalName,
-                        Pack = f.Pack,
-                        File = f.Key,
-                        FilePath = f.Path,
-                        OwnLabel = ownLabel,
-                        ParentName = parentName,
-                        IsAbstract = isAbstract,
-                        MayRequire = mayRequire,
-                        RawXml = rawXml
-                    };
-                    def.Node = new XElement(node);
-                    defs.Add(def);
-                }
-
-                if (hasName)
-                {
-                    template = new TemplateRecord
-                    {
-                        Name = name!,
-                        DefName = hasDefName ? defName : null,
-                        Type = node.Name.LocalName,
-                        Pack = f.Pack,
-                        File = f.Key,
-                        FilePath = f.Path,
-                        OwnLabel = ownLabel,
-                        ParentName = parentName,
-                        IsAbstract = isAbstract,
-                        RawXml = rawXml
-                    };
-                    template.Node = new XElement(node);
-                    templates.Add(template);
-                    if (!templatesByName.TryGetValue(template.Name, out var tlist))
-                    {
-                        tlist = new List<TemplateRecord>();
-                        templatesByName[template.Name] = tlist;
-                    }
-                    tlist.Add(template);
-                }
-
-                // 继承注册：MayRequire 未满足不注册；有 Name 或 ParentName 才注册。
-                if (MayRequireMet(mayRequire, installedOrActive) && (hasName || !string.IsNullOrEmpty(parentName)))
-                {
-                    var sourceKey = f.Pack.PackageId + "|" + f.Key;
-                    resolver.Register(name ?? string.Empty, parentName, f.Pack.LoadOrder, f.Pack.PackageId, sourceKey, node, rawXml);
-                    if (hasName)
-                    {
-                        var lookupKey = (name!, sourceKey);
-                        if (!inheritLookup.TryGetValue(lookupKey, out var recs))
-                        {
-                            recs = new List<object>();
-                            inheritLookup[lookupKey] = recs;
-                        }
-                        if (def != null) recs.Add(def);
-                        if (template != null) recs.Add(template);
-                    }
-                }
-            }
-        }
-
-        // 7. 父链/深度/有效 label（轻量，不解析 XML；父节点选择与 Resolver 合并一致）。
-        var labelMemo = new Dictionary<(string Name, string SourceKey), string?>(CaseInsensitivePairComparer.Instance);
-        var visiting = new HashSet<(string Name, string SourceKey)>(CaseInsensitivePairComparer.Instance);
-        foreach (var def in defs)
-        {
-            def.ParentChain = ComputeParentChain(def, resolver, inheritLookup);
-            def.InheritanceDepth = def.ParentChain.Count;
-            def.Label = ComputeLabel(def, resolver, inheritLookup, labelMemo, visiting);
-        }
-        foreach (var template in templates)
-        {
-            template.Label = ComputeLabel(template, resolver, inheritLookup, labelMemo, visiting);
-        }
-
-        // 9. 索引构建。
-        var defsByDefName = new Dictionary<string, List<DefRecord>>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < defs.Count; i++)
-        {
-            var def = defs[i];
-            if (!defsByDefName.TryGetValue(def.DefName, out var list))
-            {
-                list = new List<DefRecord>();
-                defsByDefName[def.DefName] = list;
-            }
-            list.Add(def);
-        }
-        foreach (var (defName, list) in defsByDefName)
-        {
-            defsByDefName[defName] = list
-                .Select((d, idx) => (d, idx))
-                .OrderBy(x => x.d.Pack.LoadOrder)
-                .ThenBy(x => x.d.File, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(x => x.idx)
-                .Select(x => x.d)
-                .ToList();
-        }
-
-        var effectiveDefs = new Dictionary<string, DefRecord>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (defName, list) in defsByDefName)
-            effectiveDefs[defName] = list[list.Count - 1];
-
-        foreach (var (name, list) in templatesByName)
-            templatesByName[name] = list.OrderBy(t => t.Pack.LoadOrder).ToList();
-
-        var defNamesByType = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var def in effectiveDefs.Values)
-        {
-            if (!defNamesByType.TryGetValue(def.Type, out var list))
-            {
-                list = new List<string>();
-                defNamesByType[def.Type] = list;
-            }
-            list.Add(def.DefName);
-        }
-        foreach (var list in defNamesByType.Values)
-            list.Sort(StringComparer.OrdinalIgnoreCase);
 
         var fingerprint = new DefFingerprint
         {
@@ -545,25 +441,330 @@ public sealed class DefCatalogService
             }).ToList()
         };
 
+        return new BuildDiscoveryResult
+        {
+            VersionKey = key,
+            Packs = packEntries.Select(e => e.Pack).ToList(),
+            Fingerprint = fingerprint,
+            ActiveModsKnown = activeModsKnown,
+            InstalledOrActive = installedOrActive
+        };
+    }
+
+    /// <summary>并行解析指定生效文件 → 记录（MayRequire 仅记录；继承注册/索引由 BuildDefDatabase 完成）。</summary>
+    internal (List<DefRecord> Defs, List<TemplateRecord> Templates, List<PatchRecord> Patches) ParseFiles(
+        BuildDiscoveryResult discovery, IReadOnlyList<FileFingerprint> files)
+    {
+        var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in discovery.Packs) packById[p.PackageId] = p;
+
+        // 并行解析（受 CPU 数约束）；注册在主线程按稳定顺序进行。
+        var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
+        Parallel.ForEach(files, f =>
+        {
+            try
+            {
+                parsed[f.Path] = XDocument.Load(f.Path, LoadOptions.None);
+            }
+            catch (XmlException) { /* 损坏文件跳过 */ }
+            catch (IOException) { /* 读取失败跳过 */ }
+            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
+        });
+
+        var orderedFiles = files
+            .OrderBy(f => packById.TryGetValue(f.PackId, out var p) ? p.LoadOrder : int.MaxValue)
+            .ThenBy(f => f.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var defs = new List<DefRecord>();
+        var templates = new List<TemplateRecord>();
+        var patches = new List<PatchRecord>();
+
+        foreach (var f in orderedFiles)
+        {
+            if (!parsed.TryGetValue(f.Path, out var doc)) continue;
+            var root = doc.Root;
+            if (root == null) continue;
+            if (!packById.TryGetValue(f.PackId, out var pack)) continue;
+
+            if (f.IsPatch)
+            {
+                // 补丁解析。
+                foreach (var op in root.Elements())
+                {
+                    if (op.Attribute("Class") == null) continue;
+                    var analysis = PatchXpathAnalyzer.Analyze(op);
+                    var patch = new PatchRecord
+                    {
+                        Operation = PatchXpathAnalyzer.ExtractOperationClass(op),
+                        Pack = pack,
+                        File = f.Key,
+                        FilePath = f.Path,
+                        XPaths = analysis.XPaths,
+                        MatchedDefNames = analysis.DefNames,
+                        MatchedTypes = analysis.Types,
+                        RawXml = op.ToString()
+                    };
+                    patches.Add(patch);
+                }
+                continue;
+            }
+
+            // Defs 解析 + 模板解析（seq = 包内文件内节点序号，def/模板共用同一序号以还原文档顺序）。
+            var seq = 0;
+            foreach (var node in root.Elements())
+            {
+                var defName = node.Attribute("defName")?.Value;
+                var name = node.Attribute("Name")?.Value;
+                var hasDefName = !string.IsNullOrEmpty(defName);
+                var hasName = !string.IsNullOrEmpty(name);
+                if (!hasDefName && !hasName) continue;
+
+                var nodeSeq = seq++;
+                var ownLabel = node.Elements()
+                    .FirstOrDefault(e => string.Equals(e.Name.LocalName, "label", StringComparison.OrdinalIgnoreCase))?.Value;
+                var parentName = node.Attribute("ParentName")?.Value;
+                var isAbstract = string.Equals(node.Attribute("isAbstract")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+                var mayRequire = node.Attribute("MayRequire")?.Value;
+                var rawXml = node.ToString();
+
+                if (hasDefName)
+                {
+                    var def = new DefRecord
+                    {
+                        DefName = defName!,
+                        Name = hasName ? name : null,
+                        Type = node.Name.LocalName,
+                        Pack = pack,
+                        File = f.Key,
+                        FilePath = f.Path,
+                        OwnLabel = ownLabel,
+                        ParentName = parentName,
+                        IsAbstract = isAbstract,
+                        MayRequire = mayRequire,
+                        RawXml = rawXml,
+                        Seq = nodeSeq
+                    };
+                    def.Node = new XElement(node);
+                    defs.Add(def);
+                }
+
+                if (hasName)
+                {
+                    var template = new TemplateRecord
+                    {
+                        Name = name!,
+                        DefName = hasDefName ? defName : null,
+                        Type = node.Name.LocalName,
+                        Pack = pack,
+                        File = f.Key,
+                        FilePath = f.Path,
+                        OwnLabel = ownLabel,
+                        ParentName = parentName,
+                        IsAbstract = isAbstract,
+                        MayRequire = mayRequire,
+                        RawXml = rawXml,
+                        Seq = nodeSeq
+                    };
+                    template.Node = new XElement(node);
+                    templates.Add(template);
+                }
+            }
+        }
+
+        return (defs, templates, patches);
+    }
+
+    /// <summary>
+    /// 纯记录 → 索引（幂等）：继承注册（按 pack loadOrder → file → seq 顺序；sourceKey = packageId + "|" + file；
+    /// 同包 Name 重复保留先注册者；MayRequire 未满足不注册）、父链/深度/有效 label、
+    /// DefsByDefName/EffectiveDefs/TemplatesByName/DefNamesByType/PatchesByDefName/PatchesByType/Stats。
+    /// 加载顺序一律以 packs 参数为准（增量更新时内容包顺序可能已变化）。
+    /// </summary>
+    internal DefDatabase BuildDefDatabase(
+        string version,
+        List<ContentPack> packs,
+        DefRecord[] defs,
+        TemplateRecord[] templates,
+        PatchRecord[] patches,
+        DefFingerprint fingerprint,
+        HashSet<string> installedOrActive)
+    {
+        var packsByPackageId = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pack in packs) packsByPackageId[pack.PackageId] = pack;
+
+        // 1. 继承注册：def 与模板统一按 (pack loadOrder, file, seq) 排序；同节点（def+模板）共享 seq，def 在前。
+        var events = new List<(ContentPack Pack, string File, int Seq, DefRecord? Def, TemplateRecord? Template)>();
+        foreach (var def in defs)
+            events.Add((LoadOrderedPack(def.Pack, packsByPackageId), def.File, def.Seq, def, null));
+        foreach (var template in templates)
+            events.Add((LoadOrderedPack(template.Pack, packsByPackageId), template.File, template.Seq, null, template));
+        events.Sort(static (a, b) =>
+        {
+            var byLoad = a.Pack.LoadOrder.CompareTo(b.Pack.LoadOrder);
+            if (byLoad != 0) return byLoad;
+            var byFile = string.Compare(a.File, b.File, StringComparison.OrdinalIgnoreCase);
+            if (byFile != 0) return byFile;
+            var bySeq = a.Seq.CompareTo(b.Seq);
+            if (bySeq != 0) return bySeq;
+            return a.Def != null ? 0 : 1; // 同节点 def 在前
+        });
+
+        var resolver = new XmlInheritanceResolver();
+        var inheritLookup = new Dictionary<(string Name, string SourceKey), List<object>>(CaseInsensitivePairComparer.Instance);
+
+        for (int i = 0; i < events.Count;)
+        {
+            var head = events[i];
+            var sourceKey = head.Pack.PackageId + "|" + head.File;
+            var nodeKey = sourceKey + "\u0000" + head.Seq;
+
+            DefRecord? def = head.Def;
+            TemplateRecord? template = head.Template;
+            int j = i + 1;
+            while (j < events.Count)
+            {
+                var next = events[j];
+                if (!(next.Pack.PackageId + "|" + next.File + "\u0000" + next.Seq).Equals(nodeKey, StringComparison.Ordinal)) break;
+                if (next.Def != null) def = next.Def;
+                if (next.Template != null) template = next.Template;
+                j++;
+            }
+
+            // 继承注册：MayRequire 未满足不注册；有 Name 或 ParentName 才注册（与全量解析一致）。
+            var hasName = def?.Name != null || template != null;
+            var parentName = def?.ParentName ?? template?.ParentName;
+            var mayRequire = def?.MayRequire ?? template?.MayRequire;
+            if (MayRequireMet(mayRequire, installedOrActive) && (hasName || !string.IsNullOrEmpty(parentName)))
+            {
+                var name = def?.Name ?? template?.Name ?? string.Empty;
+                resolver.Register(name, parentName, head.Pack.LoadOrder, head.Pack.PackageId, sourceKey, node: null,
+                    def?.RawXml ?? template!.RawXml);
+                if (hasName)
+                {
+                    var lookupKey = (name, sourceKey);
+                    if (!inheritLookup.TryGetValue(lookupKey, out var recs))
+                    {
+                        recs = new List<object>();
+                        inheritLookup[lookupKey] = recs;
+                    }
+                    if (def != null) recs.Add(def);
+                    if (template != null) recs.Add(template);
+                }
+            }
+            i = j;
+        }
+
+        // 2. 父链/深度/有效 label（轻量，不解析 XML；父节点选择与 Resolver 合并一致）。
+        var labelMemo = new Dictionary<(string Name, string SourceKey), string?>(CaseInsensitivePairComparer.Instance);
+        var visiting = new HashSet<(string Name, string SourceKey)>(CaseInsensitivePairComparer.Instance);
+        foreach (var def in defs)
+        {
+            def.ParentChain = ComputeParentChain(def, resolver, inheritLookup, packsByPackageId);
+            def.InheritanceDepth = def.ParentChain.Count;
+            def.Label = ComputeLabel(def, resolver, inheritLookup, labelMemo, visiting, packsByPackageId);
+        }
+        foreach (var template in templates)
+        {
+            template.Label = ComputeLabel(template, resolver, inheritLookup, labelMemo, visiting, packsByPackageId);
+        }
+
+        // 3. 索引构建。
+        var defsByDefName = new Dictionary<string, List<DefRecord>>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < defs.Length; i++)
+        {
+            var def = defs[i];
+            if (!defsByDefName.TryGetValue(def.DefName, out var list))
+            {
+                list = new List<DefRecord>();
+                defsByDefName[def.DefName] = list;
+            }
+            list.Add(def);
+        }
+        foreach (var (defName, list) in defsByDefName)
+        {
+            defsByDefName[defName] = list
+                .Select((d, idx) => (d, idx))
+                .OrderBy(x => LoadOrderOf(x.d.Pack, packsByPackageId))
+                .ThenBy(x => x.d.File, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.idx)
+                .Select(x => x.d)
+                .ToList();
+        }
+
+        var effectiveDefs = new Dictionary<string, DefRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (defName, list) in defsByDefName)
+            effectiveDefs[defName] = list[list.Count - 1];
+
+        var templatesByName = new Dictionary<string, List<TemplateRecord>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var template in templates)
+        {
+            if (!templatesByName.TryGetValue(template.Name, out var list))
+            {
+                list = new List<TemplateRecord>();
+                templatesByName[template.Name] = list;
+            }
+            list.Add(template);
+        }
+        foreach (var (name, list) in templatesByName)
+            templatesByName[name] = list.OrderBy(t => LoadOrderOf(t.Pack, packsByPackageId)).ToList();
+
+        var defNamesByType = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var def in effectiveDefs.Values)
+        {
+            if (!defNamesByType.TryGetValue(def.Type, out var list))
+            {
+                list = new List<string>();
+                defNamesByType[def.Type] = list;
+            }
+            list.Add(def.DefName);
+        }
+        foreach (var list in defNamesByType.Values)
+            list.Sort(StringComparer.OrdinalIgnoreCase);
+
+        var patchesByDefName = new Dictionary<string, List<PatchRecord>>(StringComparer.OrdinalIgnoreCase);
+        var patchesByType = new Dictionary<string, List<PatchRecord>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var patch in patches)
+        {
+            foreach (var defName in patch.MatchedDefNames)
+            {
+                if (!patchesByDefName.TryGetValue(defName, out var list))
+                {
+                    list = new List<PatchRecord>();
+                    patchesByDefName[defName] = list;
+                }
+                list.Add(patch);
+            }
+            foreach (var t in patch.MatchedTypes)
+            {
+                if (!patchesByType.TryGetValue(t, out var list))
+                {
+                    list = new List<PatchRecord>();
+                    patchesByType[t] = list;
+                }
+                list.Add(patch);
+            }
+        }
+
         var stats = new DefDatabaseStats
         {
-            GamePackCount = packEntries.Count(e => e.Pack.Kind == DefSourceKind.Game),
-            LocalPackCount = packEntries.Count(e => e.Pack.Kind == DefSourceKind.Local),
-            WorkshopPackCount = packEntries.Count(e => e.Pack.Kind == DefSourceKind.Workshop),
+            GamePackCount = packs.Count(p => p.Kind == DefSourceKind.Game),
+            LocalPackCount = packs.Count(p => p.Kind == DefSourceKind.Local),
+            WorkshopPackCount = packs.Count(p => p.Kind == DefSourceKind.Workshop),
             DefCount = effectiveDefs.Count,
-            TemplateCount = templates.Count,
-            PatchOperationCount = patches.Count,
-            PatchFileCount = files.Count(f => f.IsPatch),
+            TemplateCount = templates.Length,
+            PatchOperationCount = patches.Length,
+            PatchFileCount = fingerprint.Files.Count(f => f.IsPatch),
             TypeCount = defNamesByType.Count
         };
 
-        var db = new DefDatabase
+        return new DefDatabase
         {
-            Version = key,
-            ContentPacks = packEntries.Select(e => e.Pack).ToList(),
-            Defs = defs,
-            Templates = templates,
-            Patches = patches,
+            Version = version,
+            ContentPacks = packs,
+            Defs = defs.ToList(),
+            Templates = templates.ToList(),
+            Patches = patches.ToList(),
             DefsByDefName = defsByDefName,
             EffectiveDefs = effectiveDefs,
             TemplatesByName = templatesByName,
@@ -574,12 +775,130 @@ public sealed class DefCatalogService
             Fingerprint = fingerprint,
             Stats = stats
         };
-
-        foreach (var def in defs)
-            _defOwners.TryAdd(def, db);
-
-        return (db, activeModsKnown);
     }
+
+    /// <summary>BuildCore = Discover + ParseFiles + BuildDefDatabase（供 GetDatabase 懒加载复用）。</summary>
+    internal (DefDatabase Db, bool ActiveModsKnown) BuildCore(string? version, bool includeInactive)
+    {
+        var discovery = Discover(version, includeInactive);
+        return BuildFromDiscovery(discovery);
+    }
+
+    private (DefDatabase Db, bool ActiveModsKnown) BuildFromDiscovery(BuildDiscoveryResult discovery)
+    {
+        var (defs, templates, patches) = ParseFiles(discovery, discovery.Fingerprint.Files);
+        var db = BuildDefDatabase(discovery.VersionKey, discovery.Packs, defs.ToArray(), templates.ToArray(), patches.ToArray(),
+            discovery.Fingerprint, discovery.InstalledOrActive);
+        foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
+        return (db, discovery.ActiveModsKnown);
+    }
+
+    // ------------------------------------------------------------------
+    // 增量 diff
+    // ------------------------------------------------------------------
+
+    private static FileDiff DiffFingerprints(StoredFingerprint stored, DefFingerprint current)
+    {
+        var storedFiles = new Dictionary<(string PackId, string File), FileFingerprint>(PackFileComparer.Instance);
+        foreach (var f in stored.Files) storedFiles[(f.PackId, f.Key)] = f;
+        var currentFiles = new Dictionary<(string PackId, string File), FileFingerprint>(PackFileComparer.Instance);
+        foreach (var f in current.Files) currentFiles[(f.PackId, f.Key)] = f;
+
+        var changed = new List<FileFingerprint>();
+        var added = new List<FileFingerprint>();
+        foreach (var f in current.Files)
+        {
+            // 按 (packId, 相对路径) 对比；length/mtime 任一不同 = changed；当前有旧无 = added。
+            if (!storedFiles.TryGetValue((f.PackId, f.Key), out var old)) added.Add(f);
+            else if (old.Length != f.Length || old.MtimeUtcTicks != f.MtimeUtcTicks) changed.Add(f);
+        }
+        var removed = new List<FileFingerprint>();
+        foreach (var f in stored.Files)
+        {
+            if (!currentFiles.ContainsKey((f.PackId, f.Key))) removed.Add(f);
+        }
+        return new FileDiff(changed, added, removed);
+    }
+
+    private List<FileChange> BuildFileChanges(BuildDiscoveryResult discovery, FileDiff diff)
+    {
+        var filesToParse = new List<FileFingerprint>();
+        filesToParse.AddRange(diff.Changed);
+        filesToParse.AddRange(diff.Added);
+
+        var changes = new List<FileChange>();
+        if (filesToParse.Count > 0)
+        {
+            var (defs, templates, patches) = ParseFiles(discovery, filesToParse);
+
+            var defsByFile = new Dictionary<(string PackId, string File), List<DefRecord>>(PackFileComparer.Instance);
+            foreach (var d in defs)
+            {
+                if (!defsByFile.TryGetValue((d.Pack.PackageId, d.File), out var list))
+                {
+                    list = new List<DefRecord>();
+                    defsByFile[(d.Pack.PackageId, d.File)] = list;
+                }
+                list.Add(d);
+            }
+            var templatesByFile = new Dictionary<(string PackId, string File), List<TemplateRecord>>(PackFileComparer.Instance);
+            foreach (var t in templates)
+            {
+                if (!templatesByFile.TryGetValue((t.Pack.PackageId, t.File), out var list))
+                {
+                    list = new List<TemplateRecord>();
+                    templatesByFile[(t.Pack.PackageId, t.File)] = list;
+                }
+                list.Add(t);
+            }
+            var patchesByFile = new Dictionary<(string PackId, string File), List<PatchRecord>>(PackFileComparer.Instance);
+            foreach (var p in patches)
+            {
+                if (!patchesByFile.TryGetValue((p.Pack.PackageId, p.File), out var list))
+                {
+                    list = new List<PatchRecord>();
+                    patchesByFile[(p.Pack.PackageId, p.File)] = list;
+                }
+                list.Add(p);
+            }
+
+            var addedKeys = new HashSet<(string PackId, string File)>(PackFileComparer.Instance);
+            foreach (var f in diff.Added) addedKeys.Add((f.PackId, f.Key));
+
+            foreach (var f in filesToParse)
+            {
+                changes.Add(new FileChange
+                {
+                    PackId = f.PackId,
+                    File = f.Key,
+                    Kind = addedKeys.Contains((f.PackId, f.Key)) ? ChangeKind.Added : ChangeKind.Changed,
+                    Fingerprint = f,
+                    Defs = defsByFile.GetValueOrDefault((f.PackId, f.Key)) ?? new List<DefRecord>(),
+                    Templates = templatesByFile.GetValueOrDefault((f.PackId, f.Key)) ?? new List<TemplateRecord>(),
+                    Patches = patchesByFile.GetValueOrDefault((f.PackId, f.Key)) ?? new List<PatchRecord>()
+                });
+            }
+        }
+
+        foreach (var f in diff.Removed)
+        {
+            changes.Add(new FileChange { PackId = f.PackId, File = f.Key, Kind = ChangeKind.Removed });
+        }
+        return changes;
+    }
+
+    private static bool SequenceEqualsIgnoreCase(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    private static List<string> AllFileKeys(BuildDiscoveryResult discovery)
+        => discovery.Fingerprint.Files.Select(f => f.Key).ToList();
 
     // ------------------------------------------------------------------
     // 内容包排序
@@ -713,8 +1032,8 @@ public sealed class DefCatalogService
             if (fileName.StartsWith("._", StringComparison.Ordinal) || fileName.StartsWith(".", StringComparison.Ordinal))
                 continue;
 
-            // 同名相对路径（相对加载目录根）高优先级目录优先：保留第一个出现的。
-            var key = Path.GetRelativePath(folderPath, absPath);
+            // 同名相对路径（相对加载目录根）高优先级目录优先：保留第一个出现的；统一用 "/" 分隔（规范约定）。
+            var key = Path.GetRelativePath(folderPath, absPath).Replace('\\', '/');
             if (!seenKeys.Add(pack.PackageId + "|" + key)) continue;
 
             files.Add(new PendingFile
@@ -822,9 +1141,23 @@ public sealed class DefCatalogService
     // 父链 / 有效 label
     // ------------------------------------------------------------------
 
+    private static ContentPack LoadOrderedPack(ContentPack pack, Dictionary<string, ContentPack> packsByPackageId)
+        => packsByPackageId.TryGetValue(pack.PackageId, out var resolved) ? resolved : pack;
+
+    private static int LoadOrderOf(ContentPack pack, Dictionary<string, ContentPack> packsByPackageId)
+        => LoadOrderedPack(pack, packsByPackageId).LoadOrder;
+
+    private static int GetLoadOrder(object record, Dictionary<string, ContentPack> packsByPackageId) => record switch
+    {
+        DefRecord d => LoadOrderOf(d.Pack, packsByPackageId),
+        TemplateRecord t => LoadOrderOf(t.Pack, packsByPackageId),
+        _ => 0
+    };
+
     private static List<string> ComputeParentChain(
         object record, XmlInheritanceResolver resolver,
-        Dictionary<(string Name, string SourceKey), List<object>> lookup)
+        Dictionary<(string Name, string SourceKey), List<object>> lookup,
+        Dictionary<string, ContentPack> packsByPackageId)
     {
         var chain = new List<string>();
         if (GetParentName(record) is not { } parentName) return chain;
@@ -833,7 +1166,7 @@ public sealed class DefCatalogService
         object current = record;
         while (GetParentName(current) is { } currentParentName)
         {
-            var best = resolver.GetBestParentFor(currentParentName, GetLoadOrder(current));
+            var best = resolver.GetBestParentFor(currentParentName, GetLoadOrder(current, packsByPackageId));
             if (best == null || string.IsNullOrEmpty(best.Name)) break;
             var parent = FindParentRecord(best.Name, best.SourceKey, lookup);
             if (parent == null) break;
@@ -850,12 +1183,13 @@ public sealed class DefCatalogService
         object record, XmlInheritanceResolver resolver,
         Dictionary<(string Name, string SourceKey), List<object>> lookup,
         Dictionary<(string Name, string SourceKey), string?> memo,
-        HashSet<(string Name, string SourceKey)> visiting)
+        HashSet<(string Name, string SourceKey)> visiting,
+        Dictionary<string, ContentPack> packsByPackageId)
     {
         if (GetOwnLabel(record) is { } own) return own;
         if (GetParentName(record) is not { } parentName) return null;
 
-        var best = resolver.GetBestParentFor(parentName, GetLoadOrder(record));
+        var best = resolver.GetBestParentFor(parentName, GetLoadOrder(record, packsByPackageId));
         if (best == null || string.IsNullOrEmpty(best.Name)) return null;
         var parent = FindParentRecord(best.Name, best.SourceKey, lookup);
         if (parent == null) return null;
@@ -863,7 +1197,7 @@ public sealed class DefCatalogService
         var key = (best.Name, best.SourceKey);
         if (memo.TryGetValue(key, out var cached)) return cached;
         if (!visiting.Add(key)) return null; // 环：停止向上
-        var label = ComputeLabel(parent, resolver, lookup, memo, visiting);
+        var label = ComputeLabel(parent, resolver, lookup, memo, visiting, packsByPackageId);
         visiting.Remove(key);
         memo[key] = label;
         return label;
@@ -892,13 +1226,6 @@ public sealed class DefCatalogService
         _ => null
     };
 
-    private static int GetLoadOrder(object record) => record switch
-    {
-        DefRecord d => d.Pack.LoadOrder,
-        TemplateRecord t => t.Pack.LoadOrder,
-        _ => 0
-    };
-
     private static string? GetOwnLabel(object record) => record switch
     {
         DefRecord d => d.OwnLabel,
@@ -918,6 +1245,24 @@ public sealed class DefCatalogService
     // 内部类型
     // ------------------------------------------------------------------
 
+    /// <summary>Discover 的结果：内容包 + 指纹 + MayRequire 判定集合。</summary>
+    internal sealed record BuildDiscoveryResult
+    {
+        /// <summary>"major.minor"。</summary>
+        public required string VersionKey { get; init; }
+
+        public required List<ContentPack> Packs { get; init; }
+
+        public required DefFingerprint Fingerprint { get; init; }
+
+        public required bool ActiveModsKnown { get; init; }
+
+        /// <summary>「已安装或激活」packageId 集合（MayRequire 判定用）。</summary>
+        public required HashSet<string> InstalledOrActive { get; init; }
+    }
+
+    private sealed record FileDiff(List<FileFingerprint> Changed, List<FileFingerprint> Added, List<FileFingerprint> Removed);
+
     private sealed record PackEntry(ContentPack Pack, ModRecord? Mod);
 
     private sealed record PendingFile
@@ -928,6 +1273,19 @@ public sealed class DefCatalogService
         public required bool IsPatch { get; init; }
         public required long Length { get; init; }
         public required long MtimeUtcTicks { get; init; }
+    }
+
+    private sealed class PackFileComparer : IEqualityComparer<(string PackId, string File)>
+    {
+        public static readonly PackFileComparer Instance = new();
+
+        public bool Equals((string PackId, string File) x, (string PackId, string File) y)
+            => string.Equals(x.PackId, y.PackId, StringComparison.OrdinalIgnoreCase)
+               && string.Equals(x.File, y.File, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string PackId, string File) obj)
+            => StringComparer.OrdinalIgnoreCase.GetHashCode(obj.PackId) * 397
+               ^ StringComparer.OrdinalIgnoreCase.GetHashCode(obj.File);
     }
 
     private sealed class CaseInsensitivePairComparer : IEqualityComparer<(string Name, string SourceKey)>
