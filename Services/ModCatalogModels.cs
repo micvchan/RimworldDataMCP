@@ -60,14 +60,11 @@ public record ModCatalog
     public RimworldInstall? Install { get; init; }
 }
 
-/// <summary>Rimworld 游戏版本（解析自游戏目录的 Version.txt，如 "1.6.4871 rev590"）。</summary>
+/// <summary>Rimworld 游戏版本（解析自游戏目录的 Version.txt，如 "1.6.4871"）。</summary>
 public record GameVersion
 {
     /// <summary>完整版本字符串，如 "1.6.4871"（major.minor[.build]）。</summary>
     public required string VersionString { get; init; }
-
-    /// <summary>带修订号的版本字符串，如 "1.6.4871 rev590"。</summary>
-    public required string VersionStringWithRev { get; init; }
 
     /// <summary>不含 build 的版本字符串（即版本目录名），如 "1.6"。</summary>
     public required string VersionStringWithoutBuild { get; init; }
@@ -78,9 +75,6 @@ public record GameVersion
 
     /// <summary>build 号；Version.txt 未提供时为 null。</summary>
     public int? Build { get; init; }
-
-    /// <summary>修订号（rev 后缀）；Version.txt 未提供时为 null。</summary>
-    public int? Revision { get; init; }
 
     /// <summary>Version.txt 的绝对路径。</summary>
     public required string SourceFile { get; init; }

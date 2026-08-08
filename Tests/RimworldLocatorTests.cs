@@ -148,12 +148,10 @@ public class RimworldLocatorTests : IDisposable
 
         Assert.NotNull(version);
         Assert.Equal("1.6.4871", version.VersionString);
-        Assert.Equal("1.6.4871 rev590", version.VersionStringWithRev);
         Assert.Equal("1.6", version.VersionStringWithoutBuild);
         Assert.Equal(1, version.Major);
         Assert.Equal(6, version.Minor);
         Assert.Equal(4871, version.Build);
-        Assert.Equal(590, version.Revision);
         Assert.Equal(Path.Combine(gameDir, "Version.txt"), version.SourceFile);
     }
 
@@ -167,10 +165,8 @@ public class RimworldLocatorTests : IDisposable
 
         Assert.NotNull(version);
         Assert.Equal("1.5", version.VersionString);
-        Assert.Equal("1.5", version.VersionStringWithRev);
         Assert.Equal("1.5", version.VersionStringWithoutBuild);
         Assert.Null(version.Build);
-        Assert.Null(version.Revision);
     }
 
     [Fact]

@@ -124,14 +124,13 @@ dotnet build RimworldDataServer.slnx -c Release
   "detectionSource": "steam-registry",
   "gameVersion": {
     "versionString": "1.6.4871",
-    "versionStringWithRev": "1.6.4871 rev590",
     "versionStringWithoutBuild": "1.6",
-    "major": 1, "minor": 6, "build": 4871, "revision": 590,
+    "major": 1, "minor": 6, "build": 4871,
     "sourceFile": "D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Version.txt" } } }
 ```
 
 `detectionSource` 取值：`command-line-arg`、`steam-root-override`、`steam-registry`、`default-path`。
-`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build][ revN]`）；`build`/`revision` 缺失时对应字段为 `null`，文件缺失或无法解析时整个 `gameVersion` 为 `null`。
+`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build]`）；`build` 缺失时为 `null`，文件缺失或无法解析时整个 `gameVersion` 为 `null`。
 
 ### `get_user_data_dir`
 
@@ -156,8 +155,8 @@ dotnet build RimworldDataServer.slnx -c Release
 { "status": "ok", "data": {
   "mod": { "packageId": "brrainz.achtung", "name": "Achtung!", "directoryName": "730936602",
            "source": "Workshop", "path": "D:\\...\\730936602" },
-  "gameVersion": { "versionString": "1.6.4871", "versionStringWithRev": "1.6.4871 rev590",
-                   "versionStringWithoutBuild": "1.6", "major": 1, "minor": 6, "build": 4871, "revision": 590 },
+  "gameVersion": { "versionString": "1.6.4871",
+                   "versionStringWithoutBuild": "1.6", "major": 1, "minor": 6, "build": 4871 },
   "requestedVersion": "current",
   "resolvedVersion": "1.6",
   "assemblies": ["D:\\...\\730936602\\1.6\\Assemblies\\Achtung.dll", "..."],
@@ -208,7 +207,7 @@ dotnet build RimworldDataServer.slnx -c Release
 - **用户数据目录**：按平台自动定位（Windows `AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios` 等）；激活 mod 列表读取其中 `Config/ModsConfig.xml`，该文件不存在时回退游戏目录 `Config/ModsConfig.xml`，仍不存在则激活状态未知。
 - **去重键**：`packageId ?? 目录名`（忽略大小写）。同一键本地条目覆盖创意工坊条目；去重后仍有重复的键记入 `duplicates`，按该包名查询返回 `ambiguous_mod`。
 - **WorkshopId**：取自 mod 的 `About/PublishedFileId.txt` 中的数字；文件缺失或内容非数字时为 `null`。
-- **游戏版本**：解析 `<游戏目录>/Version.txt` 的首个非空行（格式 `major.minor[.build][ revN]`，如 `1.6.4871 rev590`），得到 `versionString` / `versionStringWithRev` / `versionStringWithoutBuild`（即版本目录名 `major.minor`）。文件缺失或无法解析时 `gameVersion` 为 `null`。
+- **游戏版本**：解析 `<游戏目录>/Version.txt` 的首个非空行（格式 `major.minor[.build]`，如 `1.6.4871`），得到 `versionString` / `versionStringWithoutBuild`（即版本目录名 `major.minor`）。文件缺失或无法解析时 `gameVersion` 为 `null`。
 - **按版本解析程序集**：`get_mod_assemblies` 复刻游戏加载逻辑——加载目录由 `ModContentResolver` 解析：`LoadFolders.xml` 配置优先（精确版本 → 最高 ≤ 目标 → `default`，`IfMod*` 激活条件过滤），否则按「版本目录 > Common > 根目录」自动选择；程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径高优先级目录优先。
 - **loadFolders 配置**：读取 `<mod根>/LoadFolders.xml`（兜底 `About/LoadFolders.xml`），解析版本组与 `IfModActive`/`IfModActiveAll`/`IfModNotActive` 条件；ModsConfig.xml 无法读取（激活状态未知）时所有条件视为可加载。
 

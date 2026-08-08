@@ -256,7 +256,6 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     check(data["detectionSource"] == "command-line-arg", "detectionSource 应为 command-line-arg")
     gv = data["gameVersion"]
     check(gv["versionString"] == "1.5.4104", "gameVersion.versionString 应为 1.5.4104")
-    check(gv["versionStringWithRev"] == "1.5.4104", "gameVersion.versionStringWithRev 不正确")
     check(gv["versionStringWithoutBuild"] == "1.5", "gameVersion.versionStringWithoutBuild 应为 1.5")
     check(gv["major"] == 1 and gv["minor"] == 5, "gameVersion.major/minor 不正确")
     print("[ok] get_game_info")
