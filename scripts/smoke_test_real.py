@@ -306,6 +306,43 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(all(isinstance(n, str) and n for n in l["defNames"]), "defNames 应为非空字符串列表")
     print(f"[ok] list_defs_by_type(type=ThingDef, limit=5) total={l['total']} 耗时={ms:.0f}ms")
 
+    # --- 阶段三：本地化（语言）冒烟 ---
+    (langs, ms) = measure("list_languages", perf,
+                          lambda: ok(call_tool(client, "list_languages"), "list_languages"))
+    check(isinstance(langs.get("languages"), list) and len(langs["languages"]) >= 1,
+          "list_languages 应返回至少 1 个语言")
+    check(langs.get("activeLanguage"), "list_languages 应返回激活语言")
+    check(any(l == "English" for l in langs["languages"]), "已加载语言应包含 English（默认语言）")
+    print(f"[ok] list_languages languages={langs['languages']} active={langs['activeLanguage']} 耗时={ms:.0f}ms")
+
+    # find_keyed_translation：Core English Keyed 的常见键 "OK"。
+    (k, ms) = measure('find_keyed_translation(query="OK", language="English")', perf,
+                      lambda: ok(call_tool(client, "find_keyed_translation",
+                                           {"query": "OK", "language": "English"}), "find_keyed_translation"))
+    check(k["totalMatches"] >= 1, "English Keyed 中应能匹配到 OK")
+    km = k["matches"][0]
+    check(km.get("key") and km.get("file") and km.get("filePath") and km.get("mod", {}).get("packageId"),
+          "find_keyed_translation 条目应含 key/file/filePath/mod")
+    print(f"[ok] find_keyed_translation(OK) totalMatches={k['totalMatches']} 首条 key={km['key']} "
+          f"file={km['file']} 耗时={ms:.0f}ms")
+
+    # get_def_data：注入翻译（injectTranslation=true，language=English → 应成功并返回 translationLanguage）。
+    (di, ms) = measure(f"get_def_data(defName={KNOWN_DEF}, injectTranslation=true)", perf,
+                       lambda: ok(call_tool(client, "get_def_data",
+                                            {"defName": KNOWN_DEF, "injectTranslation": True, "language": "English"}),
+                                  "get_def_data(injectTranslation)"))
+    check(di.get("xml") and "<ThingDef" in di["xml"], "注入后 xml 应为完整 Def XML")
+    check(di.get("translationLanguage"), "应返回 translationLanguage")
+    print(f"[ok] get_def_data(injectTranslation=true) translationLanguage={di['translationLanguage']} 耗时={ms:.0f}ms")
+
+    # search_defs：language 参数（English → 翻译文本即原始 label）。
+    (s3, ms) = measure('search_defs(query="knife", language="English")', perf,
+                       lambda: ok(call_tool(client, "search_defs", {"query": "knife", "language": "English"}),
+                                  "search_defs(language)"))
+    check(s3["totalMatches"] >= 1, "search_defs(language=English) 应至少 1 个匹配")
+    check(s3.get("language") == "English", "search_defs 响应 language 应为 English")
+    print(f"[ok] search_defs(language=English) totalMatches={s3['totalMatches']} 耗时={ms:.0f}ms")
+
     if test_inactive:
         # 会话一结束：把 SQLite 缓存切换为 includeInactive=true（含未激活内容），
         # 供会话二覆盖「重启后缓存为含未激活内容写入 → 懒加载查询仍只返回已激活内容」。
@@ -333,7 +370,7 @@ def session_restart_lazy_load(exe_path: Path, game_dir: str | None, workshop_dir
     startup_ms = (time.perf_counter() - t_start) * 1000
     try:
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 10, f"tools/list 应返回 10 个工具，实际 {len(tools)}")
+        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
 
         # 预热：首个 tools/call 会吸收进程一次性开销（DI 解析/反射/原生库加载等），单独测量以便隔离。
         perf: list[tuple[str, float]] = []
@@ -441,7 +478,7 @@ def main() -> int:
         client = McpClient(proc)
         handshake(client)
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 10, f"tools/list 应返回 10 个工具，实际 {len(tools)}")
+        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
         print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具\n--- 会话一：初始化与查询 ---")
         prev = session_initialize_and_queries(client, perf, args.test_inactive)
 

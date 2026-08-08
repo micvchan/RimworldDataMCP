@@ -362,3 +362,78 @@ dotnet test RimworldDataServer.slnx -c Release
   - 缓存指纹基于「相对路径 + 文件长度 + 最后修改时间」的 stat 校验，不读取文件内容；极端情况下（内容变化但长度与 mtime 均不变）可能误判命中。
   - 增量更新的重算范围以「受影响文件 + 其继承后代 + 同名候选（父节点选择）」为界；理论上越界的间接影响（极罕见）可能未被覆盖，此时可用 `forceRefresh=true` 全量重建保证一致。
   - FTS5 trigram 分词依赖捆绑的 SQLite 版本（3.34+）；不可用时 label 子串搜索回退 `LIKE '%q%'`（无索引，可配合 `type`/`mod` 过滤缩小范围）。
+
+---
+
+## 阶段三：本地化数据（语言）
+
+阶段三在阶段二基础上把本地化数据纳入 Def 数据库：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
+
+### 工具变更
+
+| 工具 | 变更 |
+|---|---|
+| `initialize_def_database` | 响应新增 `languageCount` / `keyedCount` / `defInjectedCount` |
+| `list_languages`（新） | 列出目前所有可用语言：`languages`（全部已加载语言的 friendlyNameEnglish，按 folderName 排序）+ `count` + `activeLanguage`（激活语言的 friendlyNameEnglish） |
+| `find_keyed_translation`（新） | 按字符串查询键值对翻译所在文件（见下） |
+| `search_defs` | 新增 `language` 参数；默认搜索翻译后 label 与 description；响应 `label` 为翻译后、新增 `description` |
+| `get_def_data` | 新增 `injectTranslation`（默认 `false`）与 `language` 参数；`true` 时 `xml` 为注入翻译后的结果并返回 `translationLanguage` |
+
+### 新增工具参考
+
+#### `list_languages`
+
+列出目前所有可用语言（来自加载中的内容包，`includeInactive` 纳入规则同 Def 构建）。仅返回友好名（friendlyNameEnglish）。
+
+```json
+{ "status": "ok", "data": { "languages": ["ChineseSimplified", "English"], "count": 2, "activeLanguage": "ChineseSimplified" } }
+```
+
+参数：`version`（可选，默认当前版本）。错误码：`invalid_version`、`game_version_unknown`。
+
+#### `find_keyed_translation`
+
+按字符串查询键值对翻译所在文件：在指定语言（默认激活语言）中匹配 `key`（精确 100 / 前缀 80 / 包含 60）或 `value`（包含 40），按分数降序返回前 `limit` 条。
+
+```json
+// find_keyed_translation({ "query": "已停产", "language": "ChineseSimplified" })
+{ "status": "ok", "data": {
+  "query": "已停产", "language": "active", "resolvedLanguage": "ChineseSimplified",
+  "matches": [{ "key": "SomeKey", "value": "该物品已停产。", "language": "ChineseSimplified",
+                "isPlaceholder": false, "line": 12,
+                "file": "Languages/ChineseSimplified/Keyed/UI.xml",
+                "filePath": "D:\\...\\Languages\\ChineseSimplified\\Keyed\\UI.xml",
+                "mod": { "packageId": "...", "name": "...", "directoryName": "...", "source": "Workshop", "path": "D:\\..." },
+                "matchScore": 40 }],
+  "count": 1, "totalMatches": 1 } }
+```
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `query` | — | 搜索词（必填）：key 或 value 的子串/前缀/精确（大小写不敏感） |
+| `language` | `active` | 目标语言（friendlyNameEnglish）；默认激活语言 |
+| `limit` | `5` | 返回条数上限（1–50） |
+| `version` | `current` | 目标版本 |
+
+错误码：`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
+
+### 现有工具变更
+
+- **`search_defs`**：新增 `language` 参数（friendlyNameEnglish，默认激活语言）。匹配字段：`defName`（原始，始终匹配）+ 翻译后 `label` + 翻译后 `description`（默认启用）；翻译文本按回退链计算（激活语言注入 → 默认语言注入 → 原始值）。评分：defName 精确 100/前缀 80/包含 60，label 精确 50/前缀 40/包含 30，**description 低于 label**（精确 25/前缀 20/包含 15）。响应 `results` 的 `label` 为翻译后文本，新增 `description`（翻译后，无则省略）。非正则候选走 SQLite（defName LIKE + 原始 label FTS5 + 原始 description LIKE + `def_injected` 表 label/description LIKE），正则回退内存线性扫描。
+- **`get_def_data`**：新增 `injectTranslation`（默认 `false`）与 `language` 参数。defName 模式 `injectTranslation=true` 时：`xml` 为继承合并后 XML 再注入翻译的结果——按回退链取该 defName 的标量字段（`label`、`description` 等）注入值，覆盖对应元素文本、缺失元素补齐；响应新增 `translationLanguage`（实际用于注入的语言 friendlyNameEnglish）。name 模板模式不注入。
+
+### 行为说明
+
+- **语言目录选择遵循游戏优先顺序**（复刻 `LanguageDatabase.InitAllMetadata`）：对每个内容包按加载目录（`foldersToLoadDescendingOrder`，优先级从高到低）扫描 `Languages/*`；遍历顺序 = 内容包 loadOrder 升序 × 加载目录优先级从高到低；同 mod 内同语言目录名只处理一次。**同一语言可对应多种目录名称**（如 `ChineseSimplified` 与 `ChineseSimplified (简体中文)`）：目录名或其去括号名（legacyFolderName，folderName 含 `(` 时取括号前部分）与既有语言的任一名称**双向**一致即并入同一语言（如先发现 `ChineseSimplified`、后遇到 `ChineseSimplified (简体中文)` 也并入，反之亦然）；`list_languages` 按 friendlyNameEnglish 去重，不出现同名条目。
+- **语言键字典覆盖遵循 mod 加载顺序**（复刻 `SetOrAdd`）：Keyed 与 DefInjected 按遍历顺序合并，后遍历者覆盖；生效条目记录来源（包、加载目录、file/filePath、Keyed 行号、isPlaceholder）。
+- **两类翻译**：Keyed（`Keyed/**/*.xml`，根元素直接子元素键值对；同文件重复键首个生效；`TODO` 标记占位）与 DefInjected（`DefInjected/<类型>/<defName>.xml`，标量路径 `defName.field`；全列表 `<li>` 与索引路径跳过）。
+- **默认语言与自动翻译**：默认语言 = `English`（无则列表首个，复刻游戏兜底）；激活语言读取用户数据目录 `Config/Prefs.xml` 的 `<langFolderName>`（按 folderName 匹配；缺失/无效回退默认语言）。翻译回退链「激活语言注入 → 默认语言注入 → 原始值」，搜索与注入均自动回退。
+- **对外标识**：语言统一以 `friendlyNameEnglish`（`LanguageInfo.xml` 的 `friendlyNameEnglish`，缺失时由 folderName 派生）对外标识——工具 `language` 参数与所有响应语言字段均使用它；内部合并仍以 folderName 为键。激活语言在查询时解析（不进缓存指纹；数据库索引全部语言，切换语言无需重建）。
+- **持久化与增量**：语言文件（`Languages/**/*.xml`）进入缓存指纹（`cache_files` 增 `kind` 列）；贡献行存 `keyed_raw`/`def_injected_raw`，生效条目存 `keyed`/`def_injected`，增量时按「内容包 loadOrder → 加载目录优先级 → 文件 → 行号」重放合并重算（内容包顺序变化走索引级重算，不解析 XML）。开发阶段不维护数据库版本：schema 不兼容（缺表/缺列）视为缓存未命中，自动全量重建。
+- **已知限制**（记录，非本期需求）：
+  - 全列表（`<li>`）与索引路径（`defName.list.0`）注入不应用；`get_def_data` 注入与 `search_defs` 翻译搜索仅覆盖标量字段。
+  - `search_defs` 的原始 description 匹配使用 Def 自身 `<description>` 元素（不含继承描述）。
+  - `find_keyed_translation` 仅返回合并后的生效条目（被覆盖的旧值不索引）。
+  - 语言元数据只解析 `friendlyNameEnglish`（`canBeTiny`/`languageWorkerClass` 等不保留）。

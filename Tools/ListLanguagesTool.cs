@@ -14,7 +14,12 @@ public static class ListLanguagesTool
         return ResponseFormatter.TryExecute<object>(() =>
         {
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
-            var languages = catalog.GetLanguages(version).Select(l => l.FriendlyNameEnglish).ToList();
+            // 同名友好名去重：同一语言可对应多种目录名（如 "ChineseSimplified" 与 "ChineseSimplified (简体中文)"），
+            // 已在发现阶段双向并入；此处按 friendlyNameEnglish 去重兜底保证不出现同名条目。
+            var languages = catalog.GetLanguages(version)
+                .Select(l => l.FriendlyNameEnglish)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             var (active, _) = catalog.GetActiveLanguage(version);
             return new
             {

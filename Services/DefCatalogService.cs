@@ -972,10 +972,14 @@ public sealed class DefCatalogService
             var dirName = Path.GetFileName(dir.Path);
             if (!byName.TryGetValue(dirName, out var builder))
             {
-                // 目录名 == 既有语言 folderName 或 legacyFolderName 即并入（复刻 InitLanguageMetadataFrom）。
+                // 同一语言可对应多种目录名（如 "ChineseSimplified" 与 "ChineseSimplified (简体中文)"）：
+                // 目录名或其去括号名（legacyFolderName）与既有语言任一名称一致即并入（双向匹配）。
+                var dirLegacy = ModContentResolver.DeriveLegacyFolderName(dirName);
                 builder = builders.FirstOrDefault(b =>
                     string.Equals(b.FolderName, dirName, StringComparison.OrdinalIgnoreCase)
-                    || (b.LegacyFolderName != null && string.Equals(b.LegacyFolderName, dirName, StringComparison.OrdinalIgnoreCase)));
+                    || (b.LegacyFolderName != null && string.Equals(b.LegacyFolderName, dirName, StringComparison.OrdinalIgnoreCase))
+                    || (dirLegacy != null && string.Equals(b.FolderName, dirLegacy, StringComparison.OrdinalIgnoreCase))
+                    || (dirLegacy != null && b.LegacyFolderName != null && string.Equals(b.LegacyFolderName, dirLegacy, StringComparison.OrdinalIgnoreCase)));
                 if (builder == null)
                 {
                     var legacy = ModContentResolver.DeriveLegacyFolderName(dirName);
@@ -1387,7 +1391,21 @@ public sealed class DefCatalogService
             .OrderBy(l => l.FolderName, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var byFolder = new Dictionary<string, LanguageRecord>(StringComparer.OrdinalIgnoreCase);
-        foreach (var l in languages) byFolder[l.FolderName] = l;
+        foreach (var l in languages)
+        {
+            byFolder[l.FolderName] = l;
+            // 兼容名（去括号名）与全部实际目录名均可解析——同一语言可对应多种目录名
+            // （如 folderName="ChineseSimplified" 时 prefs 存 "ChineseSimplified (简体中文)" 也应命中，反之亦然）。
+            if (l.LegacyFolderName != null && !string.Equals(l.LegacyFolderName, l.FolderName, StringComparison.OrdinalIgnoreCase))
+                byFolder.TryAdd(l.LegacyFolderName, l);
+            foreach (var dir in l.Dirs)
+            {
+                var dirName = Path.GetFileName(dir.Path);
+                if (string.Equals(dirName, l.FolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (l.LegacyFolderName != null && string.Equals(dirName, l.LegacyFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                byFolder.TryAdd(dirName, l);
+            }
+        }
 
         var defaultLanguage = languages.FirstOrDefault(l => string.Equals(l.FolderName, "English", StringComparison.OrdinalIgnoreCase))
                               ?? languages.FirstOrDefault();

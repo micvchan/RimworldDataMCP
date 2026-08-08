@@ -527,10 +527,16 @@ public sealed class DefCacheStore
 
                 // Changed / Added：删除旧行再插入新行 + UPSERT cache_files。
                 if (change.FileKind == FileKind.Languages)
+                {
                     DeleteLanguageFileRows(conn, tx, version, change.PackId, change.File);
+                    if (change.Keyed is { Count: > 0 }) InsertKeyedRaw(conn, tx, version, change.Keyed);
+                    if (change.DefInjected is { Count: > 0 }) InsertDefInjectedRaw(conn, tx, version, change.DefInjected);
+                }
                 else
+                {
                     DeleteFileRows(conn, tx, version, change.PackId, change.File);
-                InsertFileRows(conn, tx, version, change, ref nextPatchId);
+                    InsertFileRows(conn, tx, version, change, ref nextPatchId);
+                }
                 if (change.Fingerprint != null)
                     UpsertCacheFile(conn, tx, version, change.Fingerprint);
             }
