@@ -11,6 +11,14 @@ public enum DefSourceKind
     Workshop
 }
 
+/// <summary>内容文件类别（指纹与增量更新的路由依据）。</summary>
+public enum FileKind
+{
+    Defs,
+    Patches,
+    Languages
+}
+
 /// <summary>统一内容包（游戏包与 mod 同一系统）。</summary>
 public sealed record ContentPack
 {
@@ -56,6 +64,9 @@ public sealed record DefRecord
 
     /// <summary>节点自身直接定义的 &lt;label&gt; 文本（无则 null）。</summary>
     public string? OwnLabel { get; init; }
+
+    /// <summary>节点自身直接定义的 &lt;description&gt; 文本（无则 null；搜索翻译后 description 的原始回退值）。</summary>
+    public string? OwnDescription { get; init; }
 
     /// <summary>有效 label（最近祖先优先，构建时计算）。</summary>
     public string? Label { get; set; }
@@ -218,7 +229,11 @@ public sealed record FileFingerprint
     /// <summary>File.GetLastWriteTimeUtc(path).Ticks。</summary>
     public required long MtimeUtcTicks { get; init; }
 
-    public required bool IsPatch { get; init; }
+    /// <summary>内容文件类别（Defs/Patches/Languages）。</summary>
+    public FileKind Kind { get; init; } = FileKind.Defs;
+
+    /// <summary>是否为补丁文件（Kind == Patches）。</summary>
+    public bool IsPatch { get; init; }
 }
 
 /// <summary>数据库指纹（Task 4 用它做缓存 diff）。</summary>
@@ -274,6 +289,9 @@ public sealed class DefDatabase
     public required DefFingerprint Fingerprint { get; init; }
 
     public required DefDatabaseStats Stats { get; init; }
+
+    /// <summary>本地化索引（语言 / Keyed / DefInjected）。</summary>
+    public required LocalizationIndex Localization { get; init; }
 }
 
 public sealed record DefDatabaseStats
@@ -292,6 +310,15 @@ public sealed record DefDatabaseStats
     public int PatchFileCount { get; init; }
 
     public int TypeCount { get; init; }
+
+    /// <summary>已加载语言数。</summary>
+    public int LanguageCount { get; init; }
+
+    /// <summary>全部语言生效 Keyed 条目总数。</summary>
+    public int KeyedCount { get; init; }
+
+    /// <summary>全部语言生效 DefInjected 标量条目总数。</summary>
+    public int DefInjectedCount { get; init; }
 }
 
 /// <summary>Initialize 返回的状态。</summary>
@@ -310,6 +337,9 @@ public sealed record DefDatabaseState
     public required int PatchOperationCount { get; init; }
     public required int PatchFileCount { get; init; }
     public required int TypeCount { get; init; }
+    public required int LanguageCount { get; init; }
+    public required int KeyedCount { get; init; }
+    public required int DefInjectedCount { get; init; }
     public required long BuildDurationMs { get; init; }
 
     /// <summary>增量时报告（相对路径）。</summary>
@@ -339,9 +369,174 @@ public sealed record SearchResult
 
 public sealed record DefSearchMatch(DefRecord Def, int Score);
 
+/// <summary>find_keyed_translation 结果项。</summary>
+public sealed record KeyedSearchMatch(KeyedEntry Entry, int Score);
+
 /// <summary>list_defs_by_type 结果。</summary>
 public sealed record ListByTypeResult
 {
     public required List<string> DefNames { get; init; }
     public required int Total { get; init; }
+}
+
+// ------------------------------------------------------------------
+// 本地化数据模型（阶段三）
+// ------------------------------------------------------------------
+
+/// <summary>一个已加载语言。内部以 folderName 标识（合并/去重键），对外用 friendlyNameEnglish。</summary>
+public sealed record LanguageRecord
+{
+    /// <summary>首次发现的语言目录名（内部标识）。</summary>
+    public required string FolderName { get; init; }
+
+    /// <summary>去括号后缀的兼容名（游戏 LoadedLanguage.LegacyFolderName；目录匹配用）。</summary>
+    public string? LegacyFolderName { get; init; }
+
+    /// <summary>对外标识（LanguageInfo.xml 缺失时由 folderName 派生）。</summary>
+    public required string FriendlyNameEnglish { get; init; }
+
+    public required bool IsDefault { get; init; }
+
+    /// <summary>提供目录（按遍历顺序）。</summary>
+    public List<LanguageDir> Dirs { get; init; } = new();
+}
+
+/// <summary>语言的一个提供目录（加载目录 + 语言文件夹）。</summary>
+public sealed record LanguageDir
+{
+    public required ContentPack Pack { get; init; }
+
+    /// <summary>加载目录标识（"1.6"/"Common"/"root"/配置目录名）。</summary>
+    public required string LoadFolder { get; init; }
+
+    /// <summary>语言目录绝对路径（&lt;加载目录&gt;/Languages/&lt;folderName&gt;）。</summary>
+    public required string Path { get; init; }
+
+    /// <summary>加载目录内优先级序号（0 = 最高；用于合并顺序与增量重算）。</summary>
+    public required int FolderIdx { get; init; }
+
+    /// <summary>遍历序号（全构建期递增，复刻游戏 AllDirectories 顺序）。</summary>
+    public required long DirSeq { get; init; }
+}
+
+/// <summary>Keyed 键值对生效条目（合并后，来源为最后生效的贡献）。</summary>
+public sealed record KeyedEntry
+{
+    public required LanguageRecord Language { get; init; }
+    public required string Key { get; init; }
+    public required string Value { get; init; }
+    public required bool IsPlaceholder { get; init; }
+    public int? Line { get; init; }
+    public required string File { get; init; }
+    public required string FilePath { get; init; }
+    public required ContentPack Pack { get; init; }
+    public required string LoadFolder { get; init; }
+}
+
+/// <summary>DefInjected 标量注入生效条目（defName.field，合并后）。</summary>
+public sealed record DefInjectedEntry
+{
+    public required LanguageRecord Language { get; init; }
+    public required string DefType { get; init; }
+    public required string DefName { get; init; }
+    public required string Field { get; init; }
+    public required string Value { get; init; }
+    public required bool IsPlaceholder { get; init; }
+    public required string File { get; init; }
+    public required string FilePath { get; init; }
+    public required ContentPack Pack { get; init; }
+    public required string LoadFolder { get; init; }
+}
+
+/// <summary>Keyed 贡献（合并前的原始条目；持久化到 keyed_raw，增量按贡献重放）。</summary>
+public sealed record KeyedContribution
+{
+    public required LanguageRecord Language { get; init; }
+    public required ContentPack Pack { get; init; }
+    public required string LoadFolder { get; init; }
+    /// <summary>加载目录内优先级序号（0 = 最高）。</summary>
+    public required int FolderIdx { get; init; }
+    public required string File { get; init; }
+    public required string FilePath { get; init; }
+    public required string Key { get; init; }
+    public required string Value { get; init; }
+    public required bool IsPlaceholder { get; init; }
+    public int? Line { get; init; }
+}
+
+/// <summary>DefInjected 贡献（合并前的原始条目；持久化到 def_injected_raw）。</summary>
+public sealed record DefInjectedContribution
+{
+    public required LanguageRecord Language { get; init; }
+    public required ContentPack Pack { get; init; }
+    public required string LoadFolder { get; init; }
+    /// <summary>加载目录内优先级序号（0 = 最高）。</summary>
+    public required int FolderIdx { get; init; }
+    public required string File { get; init; }
+    public required string FilePath { get; init; }
+    public required string DefType { get; init; }
+    public required string DefName { get; init; }
+    public required string Field { get; init; }
+    public required string Value { get; init; }
+    public required bool IsPlaceholder { get; init; }
+    public int? Line { get; init; }
+}
+
+/// <summary>本地化构建数据：语言身份 + 贡献（全量构建时）或生效条目（缓存加载时）。</summary>
+public sealed class LocalizationBuildData
+{
+    /// <summary>全部语言（含 Dirs），按 folderName 排序。</summary>
+    public List<LanguageRecord> Languages { get; init; } = new();
+
+    /// <summary>缓存加载时提供：已生效的 Keyed 条目（无需合并）。</summary>
+    public List<KeyedEntry>? EffectiveKeyed { get; init; }
+
+    /// <summary>缓存加载时提供：已生效的 DefInjected 条目（无需合并）。</summary>
+    public List<DefInjectedEntry>? EffectiveDefInjected { get; init; }
+
+    /// <summary>全量构建时提供：Keyed 贡献（按遍历顺序合并）。</summary>
+    public List<KeyedContribution>? KeyedContributions { get; init; }
+
+    /// <summary>全量构建时提供：DefInjected 贡献（按遍历顺序合并）。</summary>
+    public List<DefInjectedContribution>? DefInjectedContributions { get; init; }
+}
+
+/// <summary>本地化索引（挂在 DefDatabase 上）。</summary>
+public sealed class LocalizationIndex
+{
+    /// <summary>按 folderName 排序（复刻游戏 SortBy）。</summary>
+    public required List<LanguageRecord> Languages { get; init; }
+
+    /// <summary>folderName（忽略大小写）→ 语言。</summary>
+    public required Dictionary<string, LanguageRecord> ByFolderName { get; init; }
+
+    /// <summary>langId（folderName 小写）→ (key → 生效条目)。</summary>
+    public required Dictionary<string, Dictionary<string, KeyedEntry>> KeyedByLang { get; init; }
+
+    /// <summary>langId → ((defType, defName, field) → 生效条目)，键忽略大小写。</summary>
+    public required Dictionary<string, Dictionary<(string DefType, string DefName, string Field), DefInjectedEntry>> DefInjectedByLang { get; init; }
+
+    /// <summary>默认语言（folderName == "English"；无则首个；无语言时 null）。</summary>
+    public required LanguageRecord? DefaultLanguage { get; init; }
+
+    /// <summary>构建期原始贡献（供 SQLite 持久化 keyed_raw/def_injected_raw；缓存加载时为空）。</summary>
+    public List<KeyedContribution> KeyedContributions { get; init; } = new();
+
+    public List<DefInjectedContribution> DefInjectedContributions { get; init; } = new();
+}
+
+/// <summary>DefInjected 索引键比较器（三项均忽略大小写，复刻游戏 defName 忽略大小写查找）。</summary>
+public sealed class DefInjKeyComparer : IEqualityComparer<(string DefType, string DefName, string Field)>
+{
+    public static readonly DefInjKeyComparer Instance = new();
+
+    public bool Equals((string DefType, string DefName, string Field) x, (string DefType, string DefName, string Field) y)
+        => string.Equals(x.DefType, y.DefType, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(x.DefName, y.DefName, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(x.Field, y.Field, StringComparison.OrdinalIgnoreCase);
+
+    public int GetHashCode((string DefType, string DefName, string Field) obj)
+        => StringComparer.OrdinalIgnoreCase.GetHashCode(obj.DefType) * 397
+           ^ StringComparer.OrdinalIgnoreCase.GetHashCode(obj.DefName) * 31
+           ^ StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Field);
 }

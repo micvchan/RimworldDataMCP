@@ -32,6 +32,15 @@ public sealed record FileChange
     public List<TemplateRecord>? Templates { get; init; }
 
     public List<PatchRecord>? Patches { get; init; }
+
+    /// <summary>文件类别（语言文件走本地化增量；Removed 时由旧指纹提供）。</summary>
+    public FileKind FileKind { get; init; } = FileKind.Defs;
+
+    /// <summary>Changed/Added 且为语言文件时提供：Keyed 贡献。</summary>
+    public List<KeyedContribution>? Keyed { get; init; }
+
+    /// <summary>Changed/Added 且为语言文件时提供：DefInjected 贡献。</summary>
+    public List<DefInjectedContribution>? DefInjected { get; init; }
 }
 
 /// <summary>SQLite 行读出的全部记录（重建 DefDatabase 用）。</summary>
@@ -45,6 +54,9 @@ public sealed record DbRows
     public List<TemplateRecord> Templates { get; init; } = new();
 
     public List<PatchRecord> Patches { get; init; } = new();
+
+    /// <summary>本地化行数据（语言 + 生效 Keyed/DefInjected）。</summary>
+    public LocalizationBuildData Localization { get; init; } = new();
 
     public bool ActiveModsKnown { get; init; }
 }
@@ -182,13 +194,14 @@ public sealed class DefCacheStore
                 using (var cmd = conn.CreateCommand())
                 {
                     cmd.CommandText = """
-                        SELECT pack_id, file_key, path, length, mtime_utc_ticks, is_patch
+                        SELECT pack_id, file_key, path, length, mtime_utc_ticks, is_patch, kind
                         FROM cache_files WHERE version = $version ORDER BY pack_id, file_key
                         """;
                     cmd.Parameters.AddWithValue("$version", version);
                     using var reader = cmd.ExecuteReader();
                     while (reader.Read())
                     {
+                        var kind = ParseFileKind(reader.IsDBNull(6) ? null : reader.GetString(6));
                         files.Add(new FileFingerprint
                         {
                             PackId = reader.GetString(0),
@@ -196,7 +209,8 @@ public sealed class DefCacheStore
                             Path = reader.GetString(2),
                             Length = reader.GetInt64(3),
                             MtimeUtcTicks = reader.GetInt64(4),
-                            IsPatch = reader.GetInt32(5) != 0
+                            IsPatch = reader.GetInt32(5) != 0,
+                            Kind = kind
                         });
                     }
                 }
@@ -253,7 +267,7 @@ public sealed class DefCacheStore
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = """
-                    SELECT pack_id, file, file_path, seq, def_name, name, type, own_label, parent_name, is_abstract, may_require, raw_xml
+                    SELECT pack_id, file, file_path, seq, def_name, name, type, own_label, own_description, parent_name, is_abstract, may_require, raw_xml
                     FROM defs WHERE version = $version
                     """;
                 cmd.Parameters.AddWithValue("$version", version);
@@ -270,10 +284,11 @@ public sealed class DefCacheStore
                         File = reader.GetString(1),
                         FilePath = reader.GetString(2),
                         OwnLabel = reader.IsDBNull(7) ? null : reader.GetString(7),
-                        ParentName = reader.IsDBNull(8) ? null : reader.GetString(8),
-                        IsAbstract = reader.GetInt32(9) != 0,
-                        MayRequire = reader.IsDBNull(10) ? null : reader.GetString(10),
-                        RawXml = reader.GetString(11),
+                        OwnDescription = reader.IsDBNull(8) ? null : reader.GetString(8),
+                        ParentName = reader.IsDBNull(9) ? null : reader.GetString(9),
+                        IsAbstract = reader.GetInt32(10) != 0,
+                        MayRequire = reader.IsDBNull(11) ? null : reader.GetString(11),
+                        RawXml = reader.GetString(12),
                         Seq = reader.GetInt32(3)
                     });
                 }
@@ -348,6 +363,7 @@ public sealed class DefCacheStore
             defs.Sort(CompareByPackFileSeq(packById));
             templates.Sort(CompareTemplateByPackFileSeq(packById));
 
+            var localization = ReadLocalization(conn, version, packById);
             var activeModsKnown = ReadActiveModsKnown(conn, version);
             return new DbRows
             {
@@ -355,13 +371,137 @@ public sealed class DefCacheStore
                 Defs = defs,
                 Templates = templates,
                 Patches = patches,
+                Localization = localization,
                 ActiveModsKnown = activeModsKnown
             };
         }
     }
 
-    /// <summary>增量：按 (packId, file) 删/插行 + 更新 cache_files。FTS 由调用方在重算后调用 RebuildFts 刷新。</summary>
-    public void ApplyFileChanges(string version, IReadOnlyList<FileChange> changes)
+    /// <summary>读取本地化行（语言 + 生效 Keyed/DefInjected），供缓存加载重建 LocalizationIndex。</summary>
+    private static LocalizationBuildData ReadLocalization(
+        SqliteConnection conn, string version, Dictionary<string, ContentPack> packById)
+    {
+        var languages = new List<LanguageRecord>();
+        var langById = new Dictionary<string, LanguageRecord>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT folder_name, friendly_name_english, is_default
+                FROM languages WHERE version = $version ORDER BY folder_name
+                """;
+            cmd.Parameters.AddWithValue("$version", version);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var folderName = reader.GetString(0);
+                var lang = new LanguageRecord
+                {
+                    FolderName = folderName,
+                    LegacyFolderName = ModContentResolver.DeriveLegacyFolderName(folderName),
+                    FriendlyNameEnglish = reader.GetString(1),
+                    IsDefault = reader.GetInt32(2) != 0
+                };
+                languages.Add(lang);
+                langById[folderName] = lang;
+            }
+        }
+
+        if (langById.Count > 0)
+        {
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT folder_name, pack_id, load_folder, dir_path, folder_idx, dir_seq
+                    FROM language_dirs WHERE version = $version ORDER BY folder_name, dir_seq
+                    """;
+                cmd.Parameters.AddWithValue("$version", version);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var folderName = reader.GetString(0);
+                    if (!langById.TryGetValue(folderName, out var lang)) continue;
+                    var packId = reader.GetString(1);
+                    lang.Dirs.Add(new LanguageDir
+                    {
+                        Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
+                        LoadFolder = reader.GetString(2),
+                        Path = reader.GetString(3),
+                        FolderIdx = reader.GetInt32(4),
+                        DirSeq = reader.GetInt64(5)
+                    });
+                }
+            }
+        }
+
+        var keyed = new List<KeyedEntry>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT folder_name, key, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path
+                FROM keyed WHERE version = $version
+                """;
+            cmd.Parameters.AddWithValue("$version", version);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var folderName = reader.GetString(0);
+                if (!langById.TryGetValue(folderName, out var lang)) continue;
+                var packId = reader.GetString(5);
+                keyed.Add(new KeyedEntry
+                {
+                    Language = lang,
+                    Key = reader.GetString(1),
+                    Value = reader.GetString(2),
+                    IsPlaceholder = reader.GetInt32(3) != 0,
+                    Line = reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                    Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
+                    LoadFolder = reader.GetString(7),
+                    File = reader.GetString(8),
+                    FilePath = reader.GetString(9)
+                });
+            }
+        }
+
+        var defInjected = new List<DefInjectedEntry>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT folder_name, def_type, def_name, field, value, is_placeholder, pack_id, load_folder, file, file_path
+                FROM def_injected WHERE version = $version
+                """;
+            cmd.Parameters.AddWithValue("$version", version);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var folderName = reader.GetString(0);
+                if (!langById.TryGetValue(folderName, out var lang)) continue;
+                var packId = reader.GetString(6);
+                defInjected.Add(new DefInjectedEntry
+                {
+                    Language = lang,
+                    DefType = reader.GetString(1),
+                    DefName = reader.GetString(2),
+                    Field = reader.GetString(3),
+                    Value = reader.GetString(4),
+                    IsPlaceholder = reader.GetInt32(5) != 0,
+                    Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
+                    LoadFolder = reader.GetString(7),
+                    File = reader.GetString(8),
+                    FilePath = reader.GetString(9)
+                });
+            }
+        }
+
+        return new LocalizationBuildData
+        {
+            Languages = languages,
+            EffectiveKeyed = keyed,
+            EffectiveDefInjected = defInjected
+        };
+    }
+
+    /// <summary>增量：按 (packId, file) 删/插行 + 更新 cache_files；语言文件变化时重写语言目录并重算生效条目。FTS 由调用方在重算后调用 RebuildFts 刷新。</summary>
+    public void ApplyFileChanges(string version, IReadOnlyList<FileChange> changes, IReadOnlyList<LanguageRecord> languages)
     {
         if (changes.Count == 0) return;
         lock (_gate)
@@ -370,26 +510,41 @@ public sealed class DefCacheStore
             EnsureSchema(conn);
             using var tx = conn.BeginTransaction(deferred: false);
             var nextPatchId = GetMaxPatchId(conn, tx, version) + 1;
+            var hasLanguageChanges = false;
 
             foreach (var change in changes)
             {
+                if (change.FileKind == FileKind.Languages) hasLanguageChanges = true;
+
                 if (change.Kind == ChangeKind.Removed)
                 {
-                    DeleteFileRows(conn, tx, version, change.PackId, change.File);
+                    if (change.FileKind == FileKind.Languages)
+                        DeleteLanguageFileRows(conn, tx, version, change.PackId, change.File);
+                    else
+                        DeleteFileRows(conn, tx, version, change.PackId, change.File);
                     continue;
                 }
 
                 // Changed / Added：删除旧行再插入新行 + UPSERT cache_files。
-                DeleteFileRows(conn, tx, version, change.PackId, change.File);
+                if (change.FileKind == FileKind.Languages)
+                    DeleteLanguageFileRows(conn, tx, version, change.PackId, change.File);
+                else
+                    DeleteFileRows(conn, tx, version, change.PackId, change.File);
                 InsertFileRows(conn, tx, version, change, ref nextPatchId);
                 if (change.Fingerprint != null)
                     UpsertCacheFile(conn, tx, version, change.Fingerprint);
+            }
+
+            if (hasLanguageChanges)
+            {
+                RewriteLanguages(conn, tx, version, languages);
+                RecomputeEffective(conn, tx, version);
             }
             tx.Commit();
         }
     }
 
-    /// <summary>索引级更新：仅内容包/顺序/元数据变化（文件未变）。</summary>
+    /// <summary>索引级更新：仅内容包/顺序/元数据变化（文件未变）；重写本地化（顺序变化影响生效条目）。</summary>
     public void UpdateContentPacksAndMeta(string version, DefDatabase db, bool activeModsKnown, string updateMode)
     {
         lock (_gate)
@@ -400,6 +555,8 @@ public sealed class DefCacheStore
             DeleteContentPacks(conn, tx, version);
             foreach (var pack in db.ContentPacks)
                 InsertContentPack(conn, tx, version, pack);
+            RewriteLanguages(conn, tx, version, db.Localization.Languages);
+            RecomputeEffective(conn, tx, version);
             DeleteMeta(conn, tx, version);
             InsertMeta(conn, tx, version, updateMode, activeModsKnown, db);
             tx.Commit();
@@ -462,7 +619,9 @@ public sealed class DefCacheStore
                     SELECT DISTINCT x.def_name FROM (
                         SELECT d.def_name FROM defs d
                         WHERE d.version = $version
-                          AND (d.def_name LIKE $prefix ESCAPE '\' OR d.def_name LIKE $contains ESCAPE '\')
+                          AND (d.def_name LIKE $prefix ESCAPE '\'
+                               OR d.def_name LIKE $contains ESCAPE '\'
+                               OR d.own_description LIKE $contains ESCAPE '\')
                         {ftsSource}
                     ) x
                     WHERE EXISTS (
@@ -497,6 +656,71 @@ public sealed class DefCacheStore
     /// <summary>将 LIKE 通配符（\ % _）转义为字面量，保证 SQL 子串匹配与内存 Contains/StartsWith（OrdinalIgnoreCase）一致。</summary>
     private static string EscapeLikePattern(string s)
         => s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    /// <summary>
+    /// 按注入翻译匹配候选 defName：def_injected 表（指定语言的 label/description 字段）value 子串匹配，
+    /// 返回命中的 defName（DISTINCT，按 defs 表复核 type/mod 过滤）。缓存缺失 / SQL 异常返回 null（调用方回退内存）。
+    /// </summary>
+    public List<string>? SearchDefNamesByInjection(string version, string query, IReadOnlyList<string> langFolderNames, string? type, string? mod, int limit = SearchCandidateLimit)
+    {
+        try
+        {
+            lock (_gate)
+            {
+                if (!File.Exists(CachePath)) return null;
+                using var conn = OpenConnection();
+                EnsureSchema(conn);
+
+                var langPlaceholders = new List<string>();
+                for (int i = 0; i < langFolderNames.Count; i++) langPlaceholders.Add($"$lang{i}");
+                if (langPlaceholders.Count == 0) return new List<string>();
+
+                var typeClause = string.IsNullOrWhiteSpace(type)
+                    ? string.Empty
+                    : "AND LOWER(d2.type) = LOWER($type)";
+                var modClause = string.IsNullOrWhiteSpace(mod)
+                    ? string.Empty
+                    : """
+                      AND (LOWER(d2.pack_id) = LOWER($mod) OR EXISTS (
+                          SELECT 1 FROM content_packs cp
+                          WHERE cp.version = d2.version AND cp.pack_id = d2.pack_id
+                            AND LOWER(cp.directory_name) = LOWER($mod)))
+                      """;
+                var like = EscapeLikePattern(query);
+                var sql = $"""
+                    SELECT DISTINCT di.def_name FROM def_injected di
+                    WHERE di.version = $version
+                      AND di.folder_name IN ({string.Join(", ", langPlaceholders)})
+                      AND LOWER(di.field) IN ('label', 'description')
+                      AND di.value LIKE $contains ESCAPE '\'
+                      AND EXISTS (
+                          SELECT 1 FROM defs d2
+                          WHERE d2.version = $version AND d2.def_name = di.def_name
+                          {typeClause}
+                          {modClause}
+                      )
+                    LIMIT $limit
+                    """;
+
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                cmd.Parameters.AddWithValue("$version", version);
+                for (int i = 0; i < langFolderNames.Count; i++)
+                    cmd.Parameters.AddWithValue($"$lang{i}", langFolderNames[i]);
+                cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
+                if (!string.IsNullOrWhiteSpace(type)) cmd.Parameters.AddWithValue("$type", type);
+                if (!string.IsNullOrWhiteSpace(mod)) cmd.Parameters.AddWithValue("$mod", mod);
+                cmd.Parameters.AddWithValue("$limit", limit);
+
+                var result = new List<string>();
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read()) result.Add(reader.GetString(0));
+                return result;
+            }
+        }
+        catch (SqliteException) { return null; }
+        catch (IOException) { return null; }
+    }
 
     /// <summary>构造 FTS5 MATCH 的 phrase 查询词（双引号包裹，内部引号翻倍），trigram 下等价于子串匹配。</summary>
     private static string BuildFtsTerm(string query)
@@ -549,6 +773,7 @@ public sealed class DefCacheStore
                     length INTEGER NOT NULL,
                     mtime_utc_ticks INTEGER NOT NULL,
                     is_patch INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'Defs',
                     PRIMARY KEY (version, pack_id, file_key)
                 );
                 CREATE TABLE IF NOT EXISTS content_packs (
@@ -573,6 +798,7 @@ public sealed class DefCacheStore
                     name TEXT,
                     type TEXT NOT NULL,
                     own_label TEXT,
+                    own_description TEXT,
                     parent_name TEXT,
                     is_abstract INTEGER NOT NULL,
                     may_require TEXT,
@@ -624,6 +850,85 @@ public sealed class DefCacheStore
                     type TEXT NOT NULL,
                     PRIMARY KEY (version, patch_id, type)
                 );
+                CREATE TABLE IF NOT EXISTS languages (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    friendly_name_english TEXT NOT NULL,
+                    is_default INTEGER NOT NULL,
+                    PRIMARY KEY (version, folder_name)
+                );
+                CREATE TABLE IF NOT EXISTS language_dirs (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    pack_id TEXT NOT NULL,
+                    load_folder TEXT NOT NULL,
+                    dir_path TEXT NOT NULL,
+                    folder_idx INTEGER NOT NULL,
+                    dir_seq INTEGER NOT NULL,
+                    PRIMARY KEY (version, folder_name, pack_id, dir_path)
+                );
+                CREATE TABLE IF NOT EXISTS keyed_raw (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    pack_id TEXT NOT NULL,
+                    folder_idx INTEGER NOT NULL,
+                    load_folder TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    line INTEGER,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    is_placeholder INTEGER NOT NULL,
+                    PRIMARY KEY (version, folder_name, pack_id, file, key)
+                );
+                CREATE TABLE IF NOT EXISTS def_injected_raw (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    pack_id TEXT NOT NULL,
+                    folder_idx INTEGER NOT NULL,
+                    load_folder TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    line INTEGER,
+                    def_type TEXT NOT NULL,
+                    def_name TEXT NOT NULL,
+                    field TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    is_placeholder INTEGER NOT NULL,
+                    PRIMARY KEY (version, folder_name, pack_id, file, def_type, def_name, field)
+                );
+                CREATE TABLE IF NOT EXISTS keyed (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    is_placeholder INTEGER NOT NULL,
+                    line INTEGER,
+                    pack_id TEXT NOT NULL,
+                    folder_idx INTEGER NOT NULL,
+                    load_folder TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    PRIMARY KEY (version, folder_name, key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_keyed_value ON keyed(value);
+                CREATE TABLE IF NOT EXISTS def_injected (
+                    version TEXT NOT NULL,
+                    folder_name TEXT NOT NULL,
+                    def_type TEXT NOT NULL,
+                    def_name TEXT NOT NULL,
+                    field TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    is_placeholder INTEGER NOT NULL,
+                    pack_id TEXT NOT NULL,
+                    folder_idx INTEGER NOT NULL,
+                    load_folder TEXT NOT NULL,
+                    file TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    PRIMARY KEY (version, folder_name, def_type, def_name, field)
+                );
+                CREATE INDEX IF NOT EXISTS idx_def_injected_name ON def_injected(def_name);
+                CREATE INDEX IF NOT EXISTS idx_def_injected_value ON def_injected(value);
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -703,6 +1008,11 @@ public sealed class DefCacheStore
         foreach (var file in db.Fingerprint.Files)
             UpsertCacheFile(conn, tx, version, file);
 
+        RewriteLanguages(conn, tx, version, db.Localization.Languages);
+        InsertKeyedRaw(conn, tx, version, db.Localization.KeyedContributions);
+        InsertDefInjectedRaw(conn, tx, version, db.Localization.DefInjectedContributions);
+        RecomputeEffective(conn, tx, version);
+
         RebuildFtsCore(conn, tx, version, db.EffectiveDefs);
         InsertMeta(conn, tx, version, "full", activeModsKnown, db);
         tx.Commit();
@@ -719,6 +1029,12 @@ public sealed class DefCacheStore
             "DELETE FROM defs WHERE version = $version",
             "DELETE FROM content_packs WHERE version = $version",
             "DELETE FROM cache_files WHERE version = $version",
+            "DELETE FROM def_injected_raw WHERE version = $version",
+            "DELETE FROM def_injected WHERE version = $version",
+            "DELETE FROM keyed_raw WHERE version = $version",
+            "DELETE FROM keyed WHERE version = $version",
+            "DELETE FROM language_dirs WHERE version = $version",
+            "DELETE FROM languages WHERE version = $version",
             "DELETE FROM meta WHERE version = $version"
         })
         {
@@ -775,11 +1091,11 @@ public sealed class DefCacheStore
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO defs (version, pack_id, file, file_path, seq, def_name, name, type, own_label, parent_name, is_abstract, may_require, raw_xml)
-            VALUES ($version, $pack_id, $file, $file_path, $seq, $def_name, $name, $type, $own_label, $parent_name, $is_abstract, $may_require, $raw_xml)
+            INSERT INTO defs (version, pack_id, file, file_path, seq, def_name, name, type, own_label, own_description, parent_name, is_abstract, may_require, raw_xml)
+            VALUES ($version, $pack_id, $file, $file_path, $seq, $def_name, $name, $type, $own_label, $own_description, $parent_name, $is_abstract, $may_require, $raw_xml)
             """;
         cmd.Parameters.AddWithValue("$version", version);
-        foreach (var p in new[] { "$pack_id", "$file", "$file_path", "$seq", "$def_name", "$name", "$type", "$own_label", "$parent_name", "$is_abstract", "$may_require", "$raw_xml" })
+        foreach (var p in new[] { "$pack_id", "$file", "$file_path", "$seq", "$def_name", "$name", "$type", "$own_label", "$own_description", "$parent_name", "$is_abstract", "$may_require", "$raw_xml" })
             cmd.Parameters.AddWithValue(p, DBNull.Value);
         cmd.Prepare();
         foreach (var def in defs)
@@ -792,6 +1108,7 @@ public sealed class DefCacheStore
             cmd.Parameters["$name"].Value = (object?)def.Name ?? DBNull.Value;
             cmd.Parameters["$type"].Value = def.Type;
             cmd.Parameters["$own_label"].Value = (object?)def.OwnLabel ?? DBNull.Value;
+            cmd.Parameters["$own_description"].Value = (object?)def.OwnDescription ?? DBNull.Value;
             cmd.Parameters["$parent_name"].Value = (object?)def.ParentName ?? DBNull.Value;
             cmd.Parameters["$is_abstract"].Value = def.IsAbstract ? 1 : 0;
             cmd.Parameters["$may_require"].Value = (object?)def.MayRequire ?? DBNull.Value;
@@ -886,13 +1203,14 @@ public sealed class DefCacheStore
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO cache_files (version, pack_id, file_key, path, length, mtime_utc_ticks, is_patch)
-            VALUES ($version, $pack_id, $file_key, $path, $length, $mtime_utc_ticks, $is_patch)
+            INSERT INTO cache_files (version, pack_id, file_key, path, length, mtime_utc_ticks, is_patch, kind)
+            VALUES ($version, $pack_id, $file_key, $path, $length, $mtime_utc_ticks, $is_patch, $kind)
             ON CONFLICT(version, pack_id, file_key) DO UPDATE SET
                 path = excluded.path,
                 length = excluded.length,
                 mtime_utc_ticks = excluded.mtime_utc_ticks,
-                is_patch = excluded.is_patch
+                is_patch = excluded.is_patch,
+                kind = excluded.kind
             """;
         cmd.Parameters.AddWithValue("$version", version);
         cmd.Parameters.AddWithValue("$pack_id", file.PackId);
@@ -901,6 +1219,7 @@ public sealed class DefCacheStore
         cmd.Parameters.AddWithValue("$length", file.Length);
         cmd.Parameters.AddWithValue("$mtime_utc_ticks", file.MtimeUtcTicks);
         cmd.Parameters.AddWithValue("$is_patch", file.IsPatch ? 1 : 0);
+        cmd.Parameters.AddWithValue("$kind", file.Kind.ToString());
         cmd.ExecuteNonQuery();
     }
 
@@ -1027,6 +1346,202 @@ public sealed class DefCacheStore
     }
 
     // ------------------------------------------------------------------
+    // 内部：本地化行写入 / 生效重算
+    // ------------------------------------------------------------------
+
+    /// <summary>重写 languages + language_dirs（语言目录集合变化 / 全量构建）。</summary>
+    private static void RewriteLanguages(SqliteConnection conn, SqliteTransaction tx, string version, IReadOnlyList<LanguageRecord> languages)
+    {
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM language_dirs WHERE version = $version";
+            del.Parameters.AddWithValue("$version", version);
+            del.ExecuteNonQuery();
+        }
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM languages WHERE version = $version";
+            del.Parameters.AddWithValue("$version", version);
+            del.ExecuteNonQuery();
+        }
+
+        foreach (var lang in languages)
+        {
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO languages (version, folder_name, friendly_name_english, is_default)
+                VALUES ($version, $folder_name, $friendly_name_english, $is_default)
+                """;
+            ins.Parameters.AddWithValue("$version", version);
+            ins.Parameters.AddWithValue("$folder_name", lang.FolderName);
+            ins.Parameters.AddWithValue("$friendly_name_english", lang.FriendlyNameEnglish);
+            ins.Parameters.AddWithValue("$is_default", lang.IsDefault ? 1 : 0);
+            ins.ExecuteNonQuery();
+
+            foreach (var dir in lang.Dirs)
+            {
+                using var dirCmd = conn.CreateCommand();
+                dirCmd.Transaction = tx;
+                dirCmd.CommandText = """
+                    INSERT INTO language_dirs (version, folder_name, pack_id, load_folder, dir_path, folder_idx, dir_seq)
+                    VALUES ($version, $folder_name, $pack_id, $load_folder, $dir_path, $folder_idx, $dir_seq)
+                    """;
+                dirCmd.Parameters.AddWithValue("$version", version);
+                dirCmd.Parameters.AddWithValue("$folder_name", lang.FolderName);
+                dirCmd.Parameters.AddWithValue("$pack_id", dir.Pack.PackageId);
+                dirCmd.Parameters.AddWithValue("$load_folder", dir.LoadFolder);
+                dirCmd.Parameters.AddWithValue("$dir_path", dir.Path);
+                dirCmd.Parameters.AddWithValue("$folder_idx", dir.FolderIdx);
+                dirCmd.Parameters.AddWithValue("$dir_seq", dir.DirSeq);
+                dirCmd.ExecuteNonQuery();
+            }
+        }
+    }
+
+    /// <summary>批量插入 Keyed 贡献行（keyed_raw）。</summary>
+    private static void InsertKeyedRaw(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<KeyedContribution> contributions)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO keyed_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, key, value, is_placeholder)
+            VALUES ($version, $folder_name, $pack_id, $folder_idx, $load_folder, $file, $file_path, $line, $key, $value, $is_placeholder)
+            """;
+        cmd.Parameters.AddWithValue("$version", version);
+        foreach (var p in new[] { "$folder_name", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path", "$line", "$key", "$value", "$is_placeholder" })
+            cmd.Parameters.AddWithValue(p, DBNull.Value);
+        cmd.Prepare();
+        foreach (var c in contributions)
+        {
+            cmd.Parameters["$folder_name"].Value = c.Language.FolderName;
+            cmd.Parameters["$pack_id"].Value = c.Pack.PackageId;
+            cmd.Parameters["$folder_idx"].Value = c.FolderIdx;
+            cmd.Parameters["$load_folder"].Value = c.LoadFolder;
+            cmd.Parameters["$file"].Value = c.File;
+            cmd.Parameters["$file_path"].Value = c.FilePath;
+            cmd.Parameters["$line"].Value = (object?)c.Line ?? DBNull.Value;
+            cmd.Parameters["$key"].Value = c.Key;
+            cmd.Parameters["$value"].Value = c.Value;
+            cmd.Parameters["$is_placeholder"].Value = c.IsPlaceholder ? 1 : 0;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>批量插入 DefInjected 贡献行（def_injected_raw）。</summary>
+    private static void InsertDefInjectedRaw(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<DefInjectedContribution> contributions)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO def_injected_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, def_type, def_name, field, value, is_placeholder)
+            VALUES ($version, $folder_name, $pack_id, $folder_idx, $load_folder, $file, $file_path, $line, $def_type, $def_name, $field, $value, $is_placeholder)
+            """;
+        cmd.Parameters.AddWithValue("$version", version);
+        foreach (var p in new[] { "$folder_name", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path", "$line", "$def_type", "$def_name", "$field", "$value", "$is_placeholder" })
+            cmd.Parameters.AddWithValue(p, DBNull.Value);
+        cmd.Prepare();
+        foreach (var c in contributions)
+        {
+            cmd.Parameters["$folder_name"].Value = c.Language.FolderName;
+            cmd.Parameters["$pack_id"].Value = c.Pack.PackageId;
+            cmd.Parameters["$folder_idx"].Value = c.FolderIdx;
+            cmd.Parameters["$load_folder"].Value = c.LoadFolder;
+            cmd.Parameters["$file"].Value = c.File;
+            cmd.Parameters["$file_path"].Value = c.FilePath;
+            cmd.Parameters["$line"].Value = (object?)c.Line ?? DBNull.Value;
+            cmd.Parameters["$def_type"].Value = c.DefType;
+            cmd.Parameters["$def_name"].Value = c.DefName;
+            cmd.Parameters["$field"].Value = c.Field;
+            cmd.Parameters["$value"].Value = c.Value;
+            cmd.Parameters["$is_placeholder"].Value = c.IsPlaceholder ? 1 : 0;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>删除某语言文件（(packId, file)）的全部贡献行。</summary>
+    private static void DeleteLanguageFileRows(SqliteConnection conn, SqliteTransaction tx, string version, string packId, string file)
+    {
+        foreach (var table in new[] { "keyed_raw", "def_injected_raw" })
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"DELETE FROM {table} WHERE version = $version AND pack_id = $pack_id AND file = $file";
+            cmd.Parameters.AddWithValue("$version", version);
+            cmd.Parameters.AddWithValue("$pack_id", packId);
+            cmd.Parameters.AddWithValue("$file", file);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>从贡献行重算全部生效条目（keyed / def_injected）：按（content_packs.load_order, folder_idx, file, line）取每组最大者（复刻 SetOrAdd 后遍历覆盖）。</summary>
+    private static void RecomputeEffective(SqliteConnection conn, SqliteTransaction tx, string version)
+    {
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM keyed WHERE version = $version";
+            del.Parameters.AddWithValue("$version", version);
+            del.ExecuteNonQuery();
+        }
+        using (var ins = conn.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO keyed (version, folder_name, key, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path)
+                SELECT version, folder_name, key, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path
+                FROM (
+                    SELECT kr.version, kr.folder_name, kr.key, kr.value, kr.is_placeholder, kr.line,
+                           kr.pack_id, kr.folder_idx, kr.load_folder, kr.file, kr.file_path,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY kr.version, kr.folder_name, kr.key
+                               ORDER BY cp.load_order, kr.folder_idx, kr.file, kr.line DESC
+                           ) AS rn
+                    FROM keyed_raw kr
+                    JOIN content_packs cp ON cp.version = kr.version AND cp.pack_id = kr.pack_id
+                    WHERE kr.version = $version
+                ) WHERE rn = 1
+                """;
+            ins.Parameters.AddWithValue("$version", version);
+            ins.ExecuteNonQuery();
+        }
+
+        using (var del = conn.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM def_injected WHERE version = $version";
+            del.Parameters.AddWithValue("$version", version);
+            del.ExecuteNonQuery();
+        }
+        using (var ins = conn.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO def_injected (version, folder_name, def_type, def_name, field, value, is_placeholder, pack_id, folder_idx, load_folder, file, file_path)
+                SELECT version, folder_name, def_type, def_name, field, value, is_placeholder, pack_id, folder_idx, load_folder, file, file_path
+                FROM (
+                    SELECT kr.version, kr.folder_name, kr.def_type, kr.def_name, kr.field, kr.value, kr.is_placeholder,
+                           kr.pack_id, kr.folder_idx, kr.load_folder, kr.file, kr.file_path,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY kr.version, kr.folder_name, kr.def_type, kr.def_name, kr.field
+                               ORDER BY cp.load_order, kr.folder_idx, kr.file, kr.line DESC
+                           ) AS rn
+                    FROM def_injected_raw kr
+                    JOIN content_packs cp ON cp.version = kr.version AND cp.pack_id = kr.pack_id
+                    WHERE kr.version = $version
+                ) WHERE rn = 1
+                """;
+            ins.Parameters.AddWithValue("$version", version);
+            ins.ExecuteNonQuery();
+        }
+    }
+
+    private static FileKind ParseFileKind(string? kind)
+        => Enum.TryParse<FileKind>(kind, ignoreCase: true, out var value) ? value : FileKind.Defs;
+
+    // ------------------------------------------------------------------
     // 内部：行读取辅助
     // ------------------------------------------------------------------
 
@@ -1103,7 +1618,10 @@ public sealed class DefCacheStore
             stats.TemplateCount,
             stats.PatchOperationCount,
             stats.PatchFileCount,
-            stats.TypeCount
+            stats.TypeCount,
+            stats.LanguageCount,
+            stats.KeyedCount,
+            stats.DefInjectedCount
         }, JsonOpts);
 
     private static bool SqliteVersionAtLeast(string version, int major, int minor)

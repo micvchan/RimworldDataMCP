@@ -516,7 +516,7 @@ public class DefCacheStoreTests : IDisposable
             }
         };
 
-        env.Store.ApplyFileChanges("1.5", new[] { added });
+        env.Store.ApplyFileChanges("1.5", new[] { added }, Array.Empty<LanguageRecord>());
 
         var fp = env.Store.TryReadStoredFingerprint("1.5")!;
         Assert.Contains(fp.Files, f => f.Key == "Defs/Extra.xml");

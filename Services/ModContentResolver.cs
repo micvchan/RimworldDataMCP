@@ -301,4 +301,33 @@ public static class ModContentResolver
             result.Add(Path.GetFullPath(file));
         return result.ToList();
     }
+
+    /// <summary>枚举 &lt;folderPath&gt;/Languages 下的语言目录名（顶层子目录，复刻游戏 AbstractFilesystem.GetDirectories(SearchOption.TopDirectoryOnly)）。</summary>
+    public static List<string> CollectLanguageFolderNames(string folderPath)
+    {
+        var result = new List<string>();
+        var langsDir = Path.Combine(folderPath, "Languages");
+        if (!Directory.Exists(langsDir)) return result;
+        foreach (var dir in Directory.EnumerateDirectories(langsDir))
+            result.Add(Path.GetFileName(dir));
+        return result;
+    }
+
+    /// <summary>folderName 含 "(" 时取括号前部分并 Trim（复刻 LoadedLanguage.LegacyFolderName）；无括号返回 null。</summary>
+    public static string? DeriveLegacyFolderName(string folderName)
+    {
+        var idx = folderName.IndexOf('(');
+        if (idx < 0) return null;
+        var legacy = folderName.Substring(0, idx).Trim();
+        return legacy.Length == 0 ? null : legacy;
+    }
+
+    /// <summary>无 LanguageInfo.xml 时由 folderName 派生的友好名（复刻 InitMetadata 的括号解析：取 "(" 前部分）。</summary>
+    public static string DeriveFriendlyName(string folderName)
+    {
+        var idx = folderName.IndexOf('(');
+        if (idx > 0)
+            return folderName.Substring(0, idx).Trim();
+        return folderName;
+    }
 }
