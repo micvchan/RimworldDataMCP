@@ -65,6 +65,10 @@ public class RimworldLocatorOptions
                 case "--steamRoot":
                     options.SteamRootOverride = value;
                     break;
+                case "--user-data-dir":
+                case "--userDataDir":
+                    options.UserDataDirOverride = value;
+                    break;
             }
         }
 

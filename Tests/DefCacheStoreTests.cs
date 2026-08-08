@@ -613,4 +613,64 @@ public class DefCacheStoreTests : IDisposable
         Assert.Equal(explicitDef.ParentChain, lazy.ParentChain);
         Assert.Equal(explicitXml, lazyXml);
     }
+
+    // ------------------------------------------------------------------
+    // 查询默认只查已激活内容（includeInactive 与查询隔离）
+    // ------------------------------------------------------------------
+
+    /// <summary>构造 Core（激活）+ ModA（激活）+ ModB（未激活，不在 ModsConfig）布局。</summary>
+    private static string WriteInactiveModLayout(TempFolder temp, string gameDir)
+    {
+        WriteStandardLayout(temp, gameDir);
+        var modB = WriteMod(temp, Path.Combine(gameDir, "Mods"), "ModB", "Author.ModB", "Mod B");
+        WriteXml(temp, modB, "Defs/Things.xml",
+            """<Defs><ThingDef defName="Weapon_Dagger"><label>Dagger</label></ThingDef></Defs>""");
+        return modB;
+    }
+
+    /// <summary>显式 includeInactive=true 初始化后，查询（GetDatabase）仍只返回已激活内容。</summary>
+    [Fact]
+    public void Query_AfterInactiveInitialize_ReturnsOnlyActiveContent()
+    {
+        using var env = new TestEnv();
+        WriteInactiveModLayout(env.Temp, env.GameDir);
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+
+        // 显式包含未激活：DefCount=2（Weapon_Knife 唯一 defName + ModB 的 Weapon_Dagger）。
+        var stateInc = service.Initialize(includeInactive: true);
+        Assert.Equal(2, stateInc.DefCount);
+
+        // 查询路径固定「仅激活」：未激活 mod 的 Def 不可见，激活 Def 正常可见。
+        Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("Weapon_Dagger"));
+        Assert.Equal("Mod Knife", service.GetDefByDefName("Weapon_Knife").Label);
+        Assert.Equal(
+            new[] { "ludeon.rimworld", "Author.ModA" },
+            service.GetDatabase().ContentPacks.Select(p => p.PackageId).ToArray());
+
+        // 再次显式 includeInactive=true → 仍含未激活内容（两种模式在缓存中各自正确）。
+        var stateInc2 = service.Initialize(includeInactive: true);
+        Assert.Equal(2, stateInc2.DefCount);
+    }
+
+    /// <summary>重启后懒加载查询：即使缓存是 includeInactive=true 写入的，查询也只返回已激活内容。</summary>
+    [Fact]
+    public void LazyLoad_AfterInactiveCache_ReturnsOnlyActiveContent()
+    {
+        using var env = new TestEnv();
+        WriteInactiveModLayout(env.Temp, env.GameDir);
+
+        // 以 includeInactive=true 构建并写入缓存（含未激活 ModB）。
+        var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        Assert.Equal(2, s1.Initialize(includeInactive: true).DefCount);
+
+        // 模拟重启：懒加载查询 → 仅激活内容。
+        var s2 = env.NewService();
+        Assert.Throws<ToolErrorException>(() => s2.GetDefByDefName("Weapon_Dagger"));
+        Assert.Equal("Mod Knife", s2.GetDefByDefName("Weapon_Knife").Label);
+
+        // 懒加载重建后，SQLite 缓存同步为「仅激活」，显式 Initialize 状态一致。
+        Assert.Equal(1, s2.Initialize().DefCount);
+        Assert.Throws<ToolErrorException>(() => s2.GetDefByDefName("Weapon_Dagger"));
+    }
 }

@@ -9,9 +9,8 @@
 特点：
 - 不依赖真实游戏安装，可离线运行；目录定位走 command-line-arg（显式路径优先）。
 - mod 目录、激活配置、程序集均为脚本构造，断言结果确定。
-- 说明：激活状态（isActive / 默认 list_mods 只显示激活）会受本机真实的
-  用户数据目录（AppData\\LocalLow\\...\\Config\\ModsConfig.xml）影响，因此
-  只做结构断言；mod 全量扫描则用 includeInactive=true 做精确断言。
+- 服务以 --user-data-dir 指向不存在的目录启动，伪造游戏目录的 Config/ModsConfig.xml
+  成为唯一激活配置来源，激活状态断言与本机真实用户数据目录完全无关。
 
 用法：
     python scripts/smoke_test.py                 # 使用已构建的 Release exe
@@ -255,13 +254,21 @@ class MockRimworld:
 
 
 def start_server(
-    exe_path: Path, game_dir: Path, workshop_dir: Path, cache_dir: Path | None = None
+    exe_path: Path,
+    game_dir: Path,
+    workshop_dir: Path,
+    cache_dir: Path | None = None,
+    user_data_dir: Path | None = None,
 ) -> tuple[subprocess.Popen, list[str]]:
     cmd = [
         str(exe_path),
         "--game-dir", str(game_dir),
         "--workshop-dir", str(workshop_dir),
     ]
+    if user_data_dir is not None:
+        # 指向不存在的用户数据目录：使伪造游戏目录的 Config/ModsConfig.xml 成为唯一
+        # 激活配置来源（否则真实用户数据目录的 ModsConfig 会覆盖，导致伪造 mod 全部未激活）。
+        cmd += ["--user-data-dir", str(user_data_dir)]
     if cache_dir is not None:
         # 隔离 Def 数据库缓存，避免污染真实 %LOCALAPPDATA%\RimworldDataServer\DefDbCache。
         cmd += ["--def-db-cache-dir", str(cache_dir)]
@@ -439,16 +446,15 @@ def mcp_handshake(client: McpClient) -> None:
 def run_def_db_smoke(client: McpClient) -> None:
     """阶段二：Def 数据数据库 5 个新工具的冒烟断言。
 
-    说明：本机若存在真实用户数据目录的 ModsConfig.xml，其优先级高于伪造目录的配置，
-    伪造 mod（Author.A 等）不在真实激活列表时属未激活 mod。为保证确定性，阶段二
-    初始化统一用 includeInactive=true（未列入的 mod 追加到加载顺序队尾，loadOrder
-    仍在 Core 之后，与「ModsConfig 中 Author.A 排在 ludeon.rimworld 后」等价），
-    使「后加载覆盖前加载」断言在任意宿主机上都成立。
+    服务以 --user-data-dir 指向不存在的目录启动，伪造游戏目录的 Config/ModsConfig.xml
+    （ludeon.rimworld + Author.A）成为唯一激活配置来源，Author.A 确定为激活 mod；
+    因此阶段二按默认（仅激活内容）初始化与查询，验证「后加载覆盖前加载」与
+    「查询默认只查已激活内容」的语义。
     """
     print("--- 阶段二：Def 数据数据库 ---")
 
     # initialize_def_database：首次 full → 再次 cache-hit。
-    payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+    payload = call_tool(client, "initialize_def_database")
     check(payload["status"] == "ok", "initialize_def_database 应成功")
     data = payload["data"]
     check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
@@ -458,7 +464,7 @@ def run_def_db_smoke(client: McpClient) -> None:
     check(isinstance(data["activeModsKnown"], bool), "activeModsKnown 应为布尔值")
     print("[ok] initialize_def_database（首次 full）")
 
-    payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+    payload = call_tool(client, "initialize_def_database")
     data = payload["data"]
     check(data["updateMode"] == "cache-hit", f"再次初始化应为 cache-hit，实际: {data['updateMode']}")
     print("[ok] initialize_def_database（再次 cache-hit）")
@@ -532,7 +538,7 @@ def run_def_db_smoke(client: McpClient) -> None:
     print("[ok] list_defs_by_type(type=ThingDef)")
 
 
-def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path) -> None:
+def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_data_dir: Path) -> None:
     """阶段二增量冒烟：修改 ModA 的 Override.xml 后重启服务（复用同一缓存目录），
     initialize_def_database 应报告 updateMode=incremental 且 changedFiles 含 Override.xml。"""
     print("--- 阶段二：增量冒烟 ---")
@@ -544,11 +550,11 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path) -> Non
     proc = None
     stderr_lines: list[str] = []
     try:
-        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir)
+        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
         client = McpClient(proc)
         mcp_handshake(client)
 
-        payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+        payload = call_tool(client, "initialize_def_database")
         check(payload["status"] == "ok", "增量初始化应成功")
         data = payload["data"]
         check(data["updateMode"] == "incremental", f"修改 XML 后应为 incremental，实际: {data['updateMode']}")
@@ -565,7 +571,7 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path) -> Non
         print("[ok] 增量更新已生效（get_def_data label=knife mk3）")
 
         # 增量后指纹应已更新：再次初始化应为 cache-hit。
-        payload = call_tool(client, "initialize_def_database", {"includeInactive": True})
+        payload = call_tool(client, "initialize_def_database")
         data = payload["data"]
         check(data["updateMode"] == "cache-hit", f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
         print("[ok] 增量后指纹更新（再次 initialize=cache-hit）")
@@ -604,18 +610,21 @@ def main() -> int:
     keep = args.keep
     base = Path(tempfile.mkdtemp(prefix="rimworld-smoke-"))
     cache_dir = base / "cache"  # 隔离 Def 数据库缓存（--def-db-cache-dir），避免污染真实 %LOCALAPPDATA%
+    # 指向不存在的用户数据目录：使伪造游戏目录的 Config/ModsConfig.xml 成为唯一激活配置来源，
+    # 保证阶段一/二的激活状态断言与本机真实用户数据目录无关（确定性）。
+    user_data_dir = base / "no-user-data"
     proc = None
     stderr_lines: list[str] = []
     try:
         mock = MockRimworld(base)
-        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir)
+        proc, stderr_lines = start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
         client = McpClient(proc)
         run_smoke(client, mock)          # 阶段一（既有断言不变）
         run_def_db_smoke(client)         # 阶段二：5 个新工具
         proc.terminate()
         proc.wait(timeout=10)
         proc = None
-        run_incremental_smoke(exe, mock, cache_dir)  # 阶段二：增量冒烟（改 XML + 重启服务，复用缓存目录）
+        run_incremental_smoke(exe, mock, cache_dir, user_data_dir)  # 阶段二：增量冒烟（改 XML + 重启服务，复用缓存目录）
         print("\n冒烟测试全部通过 ✓")
         return 0
     except CheckFailed as ex:

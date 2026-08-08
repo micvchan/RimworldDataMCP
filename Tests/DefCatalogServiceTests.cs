@@ -189,10 +189,10 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal(2, dbExclude.ContentPacks.Count);
         Assert.DoesNotContain(dbExclude.ContentPacks, p => p.PackageId == "Author.C");
 
-        // includeInactive=true：未激活 mod 追加队尾。
+        // includeInactive=true：未激活 mod 追加队尾（内部重载取含未激活的库；查询 API 默认仅激活）。
         var stateInclude = service.Initialize(includeInactive: true);
         Assert.Equal(2, stateInclude.LocalPackCount);
-        var dbInclude = service.GetDatabase();
+        var dbInclude = service.GetDatabase(version: null, includeInactive: true);
         Assert.Equal(3, dbInclude.ContentPacks.Count);
         var modC = dbInclude.ContentPacks.Single(p => p.PackageId == "Author.C");
         Assert.Equal(2, modC.LoadOrder); // 追加队尾

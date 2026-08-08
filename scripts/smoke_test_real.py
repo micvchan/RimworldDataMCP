@@ -9,13 +9,21 @@ ModsConfig.xml 激活顺序）启动 RimworldDataServer，验证阶段二「Def 
 - 初始化：`forceRefresh=true` 全量构建 vs 缓存命中加载（cache-hit）的墙钟耗时与加速比；
 - 查询：get_def_data / get_def_patches / search_defs / list_defs_by_type 单次调用耗时；
 - 搜索加速：同一查询非正则（SQLite 索引 + FTS5）与正则（内存扫描）路径耗时对比；
-- 重启后懒加载：新进程直接调用查询工具（不经 initialize），测「缓存命中 + 查询」一次到位耗时。
+- 重启后懒加载：新进程直接调用查询工具（不经 initialize），测「缓存命中 + 查询」一次到位耗时；
+- 查询默认只查已激活内容（`--test-inactive` 开启时）：`includeInactive=true` 初始化后查询结果
+  与仅激活一致；重启后缓存为含未激活内容写入，懒加载查询仍只返回已激活内容；
+- 激活/未激活性能拆分（`--test-inactive` 开启时）：`list_mods` 统计激活/未激活 mod 数，
+  warm 下分别计时「仅激活」与「含未激活」全量构建，输出内容量与耗时差异分析。
+
+未激活 mod 测试默认关闭（`--test-inactive`）：本机常见大量订阅未启用的创意工坊 mod，
+含未激活内容的全量构建与模式切换可能耗时数十秒，仅在显式开启时执行。
 
 只读约束：本脚本不修改任何真实游戏/mod/配置文件；SQLite 缓存写入临时目录
 （--def-db-cache-dir），可用 --keep-cache 保留以便复跑观察 cache-hit。
 
 用法：
-    python scripts/smoke_test_real.py                     # 自动探测默认游戏/创意工坊目录
+    python scripts/smoke_test_real.py                     # 默认仅测已激活内容
+    python scripts/smoke_test_real.py --test-inactive     # 额外测含未激活内容（耗时高）
     python scripts/smoke_test_real.py --build             # 先 dotnet build -c Release
     python scripts/smoke_test_real.py --exe <path>        # 指定 RimworldDataServer.exe
     python scripts/smoke_test_real.py --game-dir <path> --workshop-dir <path>
@@ -132,10 +140,50 @@ def ok(payload: dict, name: str) -> dict:
     return payload["data"]
 
 
-def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, float]]) -> dict:
-    """会话一：forceRefresh 全量构建 → cache-hit 加载 → 各查询工具（含耗时检测）。"""
-    # --- 初始化：全量构建（forceRefresh 保证确定性）---
-    (data, ms_full) = measure("initialize(forceRefresh=true) 全量构建", perf,
+def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, float]], test_inactive: bool) -> dict:
+    """会话一：forceRefresh 全量构建 → cache-hit → 各查询工具（含耗时检测）。
+
+    test_inactive=true 时额外执行「未激活 mod 测试」（耗时高）：includeInactive=true 全量构建、
+    激活/未激活拆分对比、查询隔离验证；并在会话一结尾把缓存写回含未激活，供会话二覆盖
+    「缓存为含未激活写入 → 懒加载查询仍仅激活」。默认关闭，避免随意触发耗时测试。
+    """
+    if test_inactive:
+        # --- includeInactive 隔离：查询默认只查已激活内容 ---
+        # 先显式构建含未激活 mod 的数据库（真实环境 ModsConfig 之外的本地/创意工坊 mod），
+        # 再验证查询路径（懒加载，仅激活）不受其影响。
+        (inc, ms_inc) = measure("initialize_def_database(includeInactive=true)", perf,
+                                lambda: ok(call_tool(client, "initialize_def_database", {"includeInactive": True}),
+                                           "initialize_def_database(includeInactive=true)"))
+        inc_count = inc["defCount"]
+        # includeInactive=true 初始化后立即查询：查询路径应仍只返回已激活内容（不泄漏未激活 mod）。
+        (d_inc_mode, ms_iso) = measure(f"查询隔离 get_def_data(defName={KNOWN_DEF})", perf,
+                                       lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                                  "get_def_data(includeInactive 后查询)"))
+
+        # --- 激活/未激活 mod 拆分与性能对比 ---
+        # list_mods(includeInactive=true) 给出全部 mod 的激活状态（source: Local/Workshop）。
+        # 注：无 packageId 的 mod 在 list_mods 中 isActive=false，但 Def 数据库按游戏语义视为激活，
+        # 因此下方拆解数仅供观察，性能对比以两次 forceRefresh 的实际耗时与统计为准。
+        mods_payload = ok(call_tool(client, "list_mods", {"includeInactive": True, "verbose": True}), "list_mods")
+        mods = mods_payload.get("mods") or []
+        act_l = sum(1 for m in mods if m.get("isActive") and m.get("source") == "Local")
+        act_w = sum(1 for m in mods if m.get("isActive") and m.get("source") == "Workshop")
+        inact_l = sum(1 for m in mods if not m.get("isActive") and m.get("source") == "Local")
+        inact_w = sum(1 for m in mods if not m.get("isActive") and m.get("source") == "Workshop")
+
+        # 公平对比：上方 inc 已全量解析过（JIT/SQLite 已预热），此处两次 forceRefresh 均为 warm。
+        (all_warm, ms_all) = measure("forceRefresh 含未激活(warm) 全量构建", perf,
+                                     lambda: ok(call_tool(client, "initialize_def_database",
+                                                          {"includeInactive": True, "forceRefresh": True}),
+                                                "initialize_def_database(includeInactive=true, forceRefresh)"))
+        check(all_warm["defCount"] >= inc_count,
+              f"含未激活 defCount({all_warm['defCount']}) 应 >= 首次 inc({inc_count})")
+    else:
+        print("[info] 未激活 mod 测试已跳过（默认关闭，仅测已激活内容）。"
+              "如需含未激活的全量构建与性能拆分，请显式传入 --test-inactive（耗时高）。")
+
+    # --- 初始化：全量构建（仅激活，forceRefresh 保证确定性；warm）---
+    (data, ms_full) = measure("forceRefresh 仅激活(warm) 全量构建", perf,
                               lambda: ok(call_tool(client, "initialize_def_database", {"forceRefresh": True}),
                                          "initialize_def_database(forceRefresh=true)"))
     check(data["updateMode"] == "full", f"forceRefresh 后应为 full，实际: {data['updateMode']}")
@@ -143,10 +191,36 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(data["contentPackCounts"]["game"] >= 1, "游戏内容包数应 >= 1")
     check(data["typeCount"] > 0, "typeCount 应大于 0")
     check(str(data["cachePath"]).endswith("defdb.db"), "cachePath 应指向 defdb.db")
-    print(f"[ok] initialize_def_database（full）defCount={data['defCount']} "
-          f"templates={data['templateCount']} patches={data['patchOperationCount']} "
-          f"types={data['typeCount']} packs={data['contentPackCounts']} "
-          f"服务端buildDurationMs={data['buildDurationMs']} 墙钟={ms_full:.0f}ms")
+    if test_inactive:
+        # 仅激活的 defCount 应不超过含未激活的 defCount（存在未激活内容时严格更小）。
+        check(data["defCount"] <= all_warm["defCount"],
+              f"仅激活 defCount({data['defCount']}) 应 <= 含未激活({all_warm['defCount']})")
+
+        # --- 激活/未激活拆分性能分析（warm 计时，公平）---
+        print(f"[ok] mod 拆分：激活 local={act_l} workshop={act_w}，未激活 local={inact_l} workshop={inact_w}")
+        for tag, st, ms in (("仅激活", data, ms_full), ("含未激活", all_warm, ms_all)):
+            print(f"     {tag}: def={st['defCount']} tpl={st['templateCount']} patch={st['patchOperationCount']} "
+                  f"patchFile={st['patchFileCount']} type={st['typeCount']} packs={st['contentPackCounts']} "
+                  f"构建={ms:.0f}ms(服务端{st['buildDurationMs']}ms)")
+        d_def = all_warm["defCount"] - data["defCount"]
+        d_tpl = all_warm["templateCount"] - data["templateCount"]
+        d_patch = all_warm["patchOperationCount"] - data["patchOperationCount"]
+        d_type = all_warm["typeCount"] - data["typeCount"]
+        d_ms = ms_all - ms_full
+        print(f"     未激活增量: def+{d_def} tpl+{d_tpl} patch+{d_patch} type+{d_type} 构建+{d_ms:.0f}ms"
+              + (f"（+{d_ms / ms_full * 100:.0f}%）" if ms_full > 0 else ""))
+        if data["defCount"] < inc_count:
+            print(f"[ok] includeInactive 差异：仅激活 {data['defCount']} < 含未激活 {inc_count}（本机存在未激活内容）")
+
+        # 查询隔离对比：includeInactive=true 前后查询同一 def，结果必须完全一致（查询固定仅激活）。
+        (d_act, ms_cmp) = measure(f"查询隔离对比 get_def_data(defName={KNOWN_DEF})", perf,
+                                  lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
+                                             "get_def_data(仅激活后查询)"))
+        check(d_act.get("label") == d_inc_mode.get("label")
+              and d_act.get("parentName") == d_inc_mode.get("parentName")
+              and d_act.get("mod", {}).get("packageId") == d_inc_mode.get("mod", {}).get("packageId"),
+              "includeInactive=true 后查询结果应与仅激活一致（查询默认只查已激活内容）")
+        print(f"[ok] 查询隔离：includeInactive=true 初始化后，查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
 
     # --- 初始化：缓存命中（同一进程内再次调用）---
     (data2, ms_hit) = measure("initialize() 缓存命中(cache-hit)", perf,
@@ -232,12 +306,25 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(all(isinstance(n, str) and n for n in l["defNames"]), "defNames 应为非空字符串列表")
     print(f"[ok] list_defs_by_type(type=ThingDef, limit=5) total={l['total']} 耗时={ms:.0f}ms")
 
+    if test_inactive:
+        # 会话一结束：把 SQLite 缓存切换为 includeInactive=true（含未激活内容），
+        # 供会话二覆盖「重启后缓存为含未激活内容写入 → 懒加载查询仍只返回已激活内容」。
+        (inc_last, _) = measure("initialize_def_database(includeInactive=true) 写回缓存", perf,
+                                lambda: ok(call_tool(client, "initialize_def_database", {"includeInactive": True}),
+                                           "initialize_def_database(includeInactive=true 写回)"))
+        check(inc_last["defCount"] == inc_count,
+              f"includeInactive=true 状态 defCount 应稳定（{inc_count}），实际: {inc_last['defCount']}")
+
     return d  # 供会话二对比
 
 
 def session_restart_lazy_load(exe_path: Path, game_dir: str | None, workshop_dir: str | None,
-                              cache_dir: Path, prev_parent_name: str) -> list[tuple[str, float]]:
-    """会话二：重启新进程，不经 initialize 直接查询（懒加载，应走缓存命中）。返回会话二耗时表。"""
+                              cache_dir: Path, prev_parent_name: str, test_inactive: bool) -> list[tuple[str, float]]:
+    """会话二：重启新进程，不经 initialize 直接查询（懒加载，应走缓存命中）。
+
+    test_inactive=true 时会话一结束时缓存为 includeInactive=true（含未激活内容）写入，
+    此处的懒加载查询覆盖「缓存含未激活 → 查询仍只返回已激活内容」（需增量移除未激活文件，
+    耗时高于纯 cache-hit）；关闭时缓存为仅激活，懒加载为纯 cache-hit。返回会话二耗时表。"""
     print("\n--- 会话二：重启后懒加载（缓存命中 + 查询一次到位）---")
     proc, stderr_lines = start_server(exe_path, game_dir, workshop_dir, cache_dir)
     t_start = time.perf_counter()
@@ -285,10 +372,13 @@ def print_perf(perf: list[tuple[str, float]]) -> None:
         print(f"  {label:<{width}}  {ms:8.0f} ms")
     # 关键对比项。
     by = dict(perf)
-    full = by.get("initialize(forceRefresh=true) 全量构建")
+    full = by.get("forceRefresh 仅激活(warm) 全量构建")
+    all_w = by.get("forceRefresh 含未激活(warm) 全量构建")
     hit = by.get("initialize() 缓存命中(cache-hit)")
     if full and hit:
         print(f"  -> 缓存命中加速比: {full / hit:.1f}x（full {full:.0f}ms → cache-hit {hit:.0f}ms）")
+    if full and all_w:
+        print(f"  -> 含未激活构建增量: +{all_w - full:.0f}ms（{all_w:.0f}ms vs 仅激活 {full:.0f}ms）")
     sql = by.get('search_defs(query="knife") 非正则/SQLite')
     re_ = by.get('search_defs(query="^Melee", regex=true) 正则/内存')
     if sql and re_:
@@ -304,12 +394,23 @@ def main() -> int:
     parser.add_argument("--workshop-dir", help="创意工坊目录 steamapps/workshop/content/294100（默认自动探测）")
     parser.add_argument("--cache-dir", help="SQLite 缓存目录（默认使用临时目录）")
     parser.add_argument("--keep-cache", action="store_true", help="结束时保留缓存目录（复跑可观察 cache-hit）")
+    parser.add_argument("--test-inactive", action="store_true",
+                        help="启用未激活 mod 测试：includeInactive=true 全量构建 + 激活/未激活性能拆分对比"
+                             "+ 查询隔离（默认关闭；含大量未激活 mod 时耗时可达数十秒）")
     args = parser.parse_args()
 
     if args.build:
         print("正在构建 RimworldDataServer...")
         subprocess.run(["dotnet", "build", "RimworldDataServer.slnx", "-c", "Release"],
                        cwd=REPO_ROOT, check=True)
+
+    if args.test_inactive:
+        # 耗时高提示：显式开启未激活测试时提醒，避免随意运行。
+        print("⚠ 已开启 --test-inactive：将构建含未激活 mod 的数据库（本机可能存在成百上千个"
+              "订阅未启用的创意工坊 mod），全量构建与模式切换耗时可达数十秒。")
+    else:
+        print("[info] 未激活 mod 测试默认关闭，仅测已激活内容；如需含未激活的性能拆分，"
+              "请显式传入 --test-inactive（耗时高）。")
 
     exe = Path(args.exe).resolve() if args.exe else DEFAULT_EXE.resolve()
     if not exe.exists():
@@ -342,7 +443,7 @@ def main() -> int:
         tools = client.request("tools/list").get("tools", [])
         check(len(tools) == 10, f"tools/list 应返回 10 个工具，实际 {len(tools)}")
         print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具\n--- 会话一：初始化与查询 ---")
-        prev = session_initialize_and_queries(client, perf)
+        prev = session_initialize_and_queries(client, perf, args.test_inactive)
 
         # 结束会话一。
         proc.terminate()
@@ -353,7 +454,7 @@ def main() -> int:
         proc = None
 
         # 会话二：重启后懒加载（缓存命中）。
-        perf2 = session_restart_lazy_load(exe, game_dir, workshop_dir, cache_dir, prev["parentName"])
+        perf2 = session_restart_lazy_load(exe, game_dir, workshop_dir, cache_dir, prev["parentName"], args.test_inactive)
         perf.extend(perf2)
 
         print_perf(perf)

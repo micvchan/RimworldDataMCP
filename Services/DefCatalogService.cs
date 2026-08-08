@@ -35,6 +35,10 @@ public sealed class DefCatalogService
         _cacheStore = cacheStore;
     }
 
+    /// <summary>内存缓存键 = 版本 + includeInactive（查询固定走「仅激活」键，避免复用含未激活内容的构建结果）。</summary>
+    private static string DbCacheKey(string versionKey, bool includeInactive)
+        => includeInactive ? versionKey + "#inactive" : versionKey;
+
     /// <summary>本次 Initialize 实际解析的文件相对路径（cache-hit / 索引级更新为 null；全量为全部文件键）。</summary>
     internal IReadOnlyList<string>? LastParsedFiles => _lastParsedFiles;
 
@@ -62,7 +66,7 @@ public sealed class DefCatalogService
             if (forceRefresh)
             {
                 // 丢弃内存缓存 → 全量构建 → 重写缓存文件。
-                _databases.Remove(versionKey);
+                _databases.Remove(DbCacheKey(versionKey, includeInactive));
                 (db, _) = BuildFromDiscovery(discovery);
                 _cacheStore?.WriteFull(versionKey, db, activeModsKnown);
                 updateMode = "full";
@@ -152,7 +156,7 @@ public sealed class DefCatalogService
             }
 
             sw.Stop();
-            _databases[versionKey] = db;
+            _databases[DbCacheKey(versionKey, includeInactive)] = db;
             foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
 
             return new DefDatabaseState
@@ -177,10 +181,16 @@ public sealed class DefCatalogService
         }
     }
 
-    /// <summary>按版本获取数据库（懒初始化；缓存优先——未初始化时走与 Initialize 相同的缓存感知流程：cache-hit / 增量 / 全量）。</summary>
-    public DefDatabase GetDatabase(string? version = null)
+    /// <summary>
+    /// 按版本获取数据库（懒初始化；缓存优先——未初始化时走与 Initialize 相同的缓存感知流程：cache-hit / 增量 / 全量）。
+    /// 查询固定使用「仅激活内容」（includeInactive=false），不复用含未激活内容的构建结果。
+    /// </summary>
+    public DefDatabase GetDatabase(string? version = null) => GetDatabase(version, includeInactive: false);
+
+    /// <summary>内部重载：可按 includeInactive 取库（测试用；查询 API 一律走公开的「仅激活」重载）。</summary>
+    internal DefDatabase GetDatabase(string? version, bool includeInactive)
     {
-        var key = ResolveVersionKey(version);
+        var key = DbCacheKey(ResolveVersionKey(version), includeInactive);
         lock (_gate)
         {
             if (!_databases.TryGetValue(key, out var db))
@@ -189,13 +199,13 @@ public sealed class DefCatalogService
                 {
                     // 缓存优先：复用 Initialize 的缓存感知流程（有缓存直接加载，无缓存全量构建并写入）。
                     // 注意：C# Monitor 锁可重入，此处嵌套 lock(_gate) 安全。
-                    Initialize(version ?? "current", includeInactive: false);
+                    Initialize(version ?? "current", includeInactive);
                     db = _databases[key];
                 }
                 else
                 {
                     // 无缓存存储（测试/纯内存场景）→ 全量构建。
-                    db = BuildCore(version ?? "current", includeInactive: false).Db;
+                    db = BuildCore(version ?? "current", includeInactive).Db;
                     _databases[key] = db;
                     // 全量构建解析了全部生效文件，记录以便测试断言（与 Initialize 的 full 路径一致）。
                     _lastParsedFiles = db.Fingerprint.Files.Select(f => f.Key).ToList();
