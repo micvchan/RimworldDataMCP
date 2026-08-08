@@ -343,9 +343,12 @@ public class ModCatalogService
         };
     }
 
-    /// <summary>mod 是否处于激活状态（packageId 是否在 ModsConfig.xml 的 activeMods 中）。</summary>
+    /// <summary>
+    /// mod 是否处于激活状态（packageId 是否在 ModsConfig.xml 的 activeMods 中）。
+    /// 无 packageId 的 mod 视为激活（ModsConfig 无法引用无包名 mod，游戏视为加载；与 DefCatalogService 一致）。
+    /// </summary>
     public bool IsActive(ModRecord mod)
-        => string.IsNullOrEmpty(mod.PackageId) ? false : GetCatalog().ActivePackageIds.Contains(mod.PackageId);
+        => string.IsNullOrEmpty(mod.PackageId) || GetCatalog().ActivePackageIds.Contains(mod.PackageId);
 
     /// <summary>
     /// 按名称（包名 packageId / 目录名 directoryName）或正则表达式搜索 mod，按匹配程度排序。
