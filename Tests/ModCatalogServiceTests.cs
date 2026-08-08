@@ -346,6 +346,70 @@ public class ModCatalogServiceTests : IDisposable
     }
 
     [Fact]
+    public void GetAssembliesForVersion_LoadFoldersConfig_OverridesAutoResolution()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        var modDir = WriteMod(_temp, gameDir, "ModLF", "Author.LF", "LF");
+        _temp.CreateFileIn(modDir, "LoadFolders.xml",
+            """
+            <loadFolders>
+              <v1.5>
+                <li>OneFive</li>
+              </v1.5>
+            </loadFolders>
+            """);
+        WriteAsm(modDir, "OneFive/Assemblies/LF.dll");
+        WriteAsm(modDir, "1.5/Assemblies/Auto.dll"); // 自动解析会命中，但 loadFolders 优先
+        WriteAsm(modDir, "Assemblies/Root.dll");     // loadFolders 生效时根目录不加载
+
+        var resolution = service.GetAssembliesForVersion(service.ResolveMod("Author.LF"), null);
+
+        Assert.Equal("1.5", resolution.ResolvedVersion);
+        Assert.Equal(new[] { "OneFive" }, resolution.Groups.Select(g => g.Folder).ToArray());
+        Assert.Equal(new[] { "LF.dll" }, resolution.EffectiveAssemblies.Select(Path.GetFileName).ToArray());
+    }
+
+    [Fact]
+    public void GetAssembliesForVersion_LoadFoldersConfig_IfModActive_RespectsActiveMods()
+    {
+        var (service, gameDir, _) = CreateService(); // 游戏版本 1.5.4104
+        // 提供 ModsConfig.xml，使激活状态可判断（不含 brrainz.harmony）。
+        _temp.CreateFileIn(gameDir, "Config/ModsConfig.xml",
+            "<ModsConfigData><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>");
+        var modDir = WriteMod(_temp, gameDir, "ModLF", "Author.LF", "LF");
+        _temp.CreateFileIn(modDir, "LoadFolders.xml",
+            """
+            <loadFolders>
+              <v1.5>
+                <li>Always</li>
+                <li IfModActive="brrainz.harmony">NeedsHarmony</li>
+              </v1.5>
+            </loadFolders>
+            """);
+        WriteAsm(modDir, "Always/Assemblies/Always.dll");
+        WriteAsm(modDir, "NeedsHarmony/Assemblies/NeedsHarmony.dll");
+
+        var catalog = service.GetCatalog();
+        var active = Assert.IsAssignableFrom<HashSet<string>>(catalog.ActivePackageIds);
+
+        // 未激活 brrainz.harmony → 只加载 Always。
+        var without = service.GetAssembliesForVersion(service.ResolveMod("Author.LF"), null);
+        Assert.Equal(new[] { "Always" }, without.Groups.Select(g => g.Folder).ToArray());
+
+        // 激活 brrainz.harmony → 两个目录都加载（NeedsHarmony 优先级更高）。
+        active.Add("brrainz.harmony");
+        try
+        {
+            var with = service.GetAssembliesForVersion(service.ResolveMod("Author.LF"), null);
+            Assert.Equal(new[] { "NeedsHarmony", "Always" }, with.Groups.Select(g => g.Folder).ToArray());
+        }
+        finally
+        {
+            active.Remove("brrainz.harmony");
+        }
+    }
+
+    [Fact]
     public void GetCatalog_WithoutWorkshopDir_OnlyScansLocal()
     {
         var gameDir = _temp.CreateDir("game-only");

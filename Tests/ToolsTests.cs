@@ -303,4 +303,60 @@ public class ToolsTests : IDisposable
             ServiceLocator.SetTestProvider(_provider);
         }
     }
+
+    [Fact]
+    public void GetModAssemblies_LoadFoldersConfig_OverridesAutoResolution()
+    {
+        var gameDir = _temp.CreateDir("game-lf");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        WriteMod(gameDir, "ModLF", "Author.LF", "LF");
+        var modDir = Path.Combine(gameDir, "Mods", "ModLF");
+        File.WriteAllText(Path.Combine(modDir, "LoadFolders.xml"),
+            """
+            <loadFolders>
+              <v1.5>
+                <li>OneFive</li>
+              </v1.5>
+            </loadFolders>
+            """);
+        foreach (var rel in new[] { "OneFive/Assemblies/LF.dll", "1.5/Assemblies/Auto.dll", "Assemblies/Root.dll" })
+        {
+            var file = Path.Combine(modDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "");
+        }
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UserDataDirOverride = Path.Combine(_temp.Path, "no-user-data"),
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var services = new ServiceCollection();
+        services.AddSingleton(options);
+        services.AddSingleton<RimworldLocator>();
+        services.AddSingleton<ModCatalogService>();
+        using var provider = services.BuildServiceProvider();
+        ServiceLocator.SetTestProvider(provider);
+        try
+        {
+            // loadFolders 配置优先：只加载 OneFive，忽略自动版本目录与根目录。
+            var json = GetModAssembliesTool.GetModAssemblies("ModLF", groupByVersion: true);
+            using var doc = JsonDocument.Parse(json);
+            var data = doc.RootElement.GetProperty("data");
+            Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
+            Assert.Equal(1, data.GetProperty("count").GetInt32());
+            var folders = data.GetProperty("groups").EnumerateArray()
+                .Select(e => e.GetProperty("folder").GetString()).ToList();
+            Assert.Equal(new[] { "OneFive" }, folders);
+            var names = data.GetProperty("assemblies").EnumerateArray()
+                .Select(e => Path.GetFileName(e.GetString()!)).ToList();
+            Assert.Equal(new[] { "LF.dll" }, names);
+        }
+        finally
+        {
+            ServiceLocator.SetTestProvider(_provider);
+        }
+    }
 }

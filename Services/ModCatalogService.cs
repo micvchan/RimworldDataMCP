@@ -96,43 +96,27 @@ public class ModCatalogService
     }
 
     /// <summary>
-    /// 按版本解析 mod 实际会加载的程序集，复刻游戏 ModContentPack.InitLoadFolders 的目录选择逻辑：
-    /// 优先级从高到低 = 版本目录（&lt;mod根&gt;/major.minor，精确匹配优先，否则选最高 ≤ 目标版本，全高于目标时取最小）&gt; Common 共享目录 &gt; 根目录。
+    /// 按版本解析 mod 实际会加载的程序集。
+    /// 加载目录由 ModContentResolver 解析（loadFolders 配置优先，否则 版本目录 → Common → 根目录），
     /// 程序集从各加载目录的 Assemblies 子目录递归收集，同名相对路径高优先级文件夹优先（与 ModAssemblyHandler.ReloadAll 一致）。
     /// </summary>
     public ModAssemblyResolution GetAssembliesForVersion(ModRecord mod, string? version)
     {
-        var gameVersion = GetCatalog().Install?.Version;
-        var (requestedVersion, target) = ResolveTargetVersion(version, gameVersion);
+        var catalog = GetCatalog();
+        var gameVersion = catalog.Install?.Version;
+        var (requestedVersion, target, versionString) = ResolveTargetVersion(version, gameVersion);
+        // ModsConfig.xml 无法读取（激活状态未知）时，loadFolders 的激活条件按「全部可加载」处理。
+        var activePackageIds = catalog.ModsConfigPath != null ? catalog.ActivePackageIds : null;
 
-        var groups = new List<ModVersionFolder>();
-        string? resolvedVersion = null;
+        var resolution = ModContentResolver.ResolveLoadFolders(
+            mod.ModPath, target, versionString, mod.LoadFolders, activePackageIds);
 
-        // 1. 版本目录：<root>/<major>.<minor> 精确匹配优先。
-        var exactName = $"{target.Major}.{target.Minor}";
-        var exactPath = Path.Combine(mod.ModPath, exactName);
-        if (Directory.Exists(exactPath))
+        var groups = resolution.Folders.Select(folder => new ModVersionFolder
         {
-            resolvedVersion = exactName;
-            groups.Add(MakeFolder(exactName, exactPath));
-        }
-        else
-        {
-            var bestVersion = PickBestVersionFolder(mod.ModPath, target);
-            if (bestVersion != null)
-            {
-                resolvedVersion = bestVersion;
-                groups.Add(MakeFolder(bestVersion, Path.Combine(mod.ModPath, bestVersion)));
-            }
-        }
-
-        // 2. Common 共享目录。
-        var commonPath = Path.Combine(mod.ModPath, "Common");
-        if (Directory.Exists(commonPath))
-            groups.Add(MakeFolder("Common", commonPath));
-
-        // 3. 根目录兜底（始终加载）。
-        groups.Add(MakeFolder("root", mod.ModPath));
+            Folder = folder.Folder,
+            Path = folder.Path,
+            Assemblies = ModContentResolver.CollectContentFiles(folder.Path, "Assemblies", "*.dll")
+        }).ToList();
 
         // 高优先级优先去重（与游戏 GetAllFilesForModPreserveOrder 一致：同名相对路径保留高优先级文件夹的文件）。
         var effective = new List<string>();
@@ -149,32 +133,15 @@ public class ModCatalogService
         return new ModAssemblyResolution
         {
             RequestedVersion = requestedVersion,
-            ResolvedVersion = resolvedVersion,
+            ResolvedVersion = resolution.ResolvedVersion,
             GameVersion = gameVersion,
             Groups = groups,
             EffectiveAssemblies = effective
         };
     }
 
-    /// <summary>在 mod 根目录中挑选实际加载的版本目录：最高 ≤ 目标版本；全部高于目标时取最小（游戏兜底行为）。</summary>
-    private static string? PickBestVersionFolder(string modPath, Version target)
-    {
-        var candidates = new List<Version>();
-        foreach (var dir in Directory.EnumerateDirectories(modPath))
-        {
-            if (TryParseVersionString(Path.GetFileName(dir), out var v))
-                candidates.Add(v);
-        }
-        if (candidates.Count == 0) return null;
-
-        candidates.Sort();
-        var best = candidates.LastOrDefault(v => v <= target);
-        best ??= candidates[0];
-        return $"{best.Major}.{best.Minor}";
-    }
-
     /// <summary>解析目标版本："current"/空 使用游戏当前版本；否则解析 "major.minor"（允许带 build）。</summary>
-    private static (string RequestedVersion, Version Target) ResolveTargetVersion(string? version, GameVersion? gameVersion)
+    private static (string RequestedVersion, Version Target, string? VersionString) ResolveTargetVersion(string? version, GameVersion? gameVersion)
     {
         if (string.IsNullOrWhiteSpace(version) || version.Equals("current", StringComparison.OrdinalIgnoreCase))
         {
@@ -185,44 +152,16 @@ public class ModCatalogService
                     "无法确定当前游戏版本（游戏目录缺少可解析的 Version.txt）。请显式传入 version 参数。",
                     hints: new[] { new ToolErrorHint("get_game_info", new { }, "查看游戏目录与版本信息") });
             }
-            return ("current", new Version(gameVersion.Major, gameVersion.Minor));
+            return ("current", new Version(gameVersion.Major, gameVersion.Minor), gameVersion.VersionString);
         }
 
-        if (TryParseVersionString(version, out var target))
-            return (version, target);
+        if (ModContentResolver.TryParseVersionString(version, out var target))
+            return (version, target, version);
 
         throw new ToolErrorException(
             "invalid_version",
             $"无法解析版本 '{version}'，应为 \"major.minor\" 格式（如 \"1.6\"），或省略该参数以使用当前游戏版本。",
             hints: new[] { new ToolErrorHint("get_mod_assemblies", new { version = "1.6" }, "传入类似 \"1.6\" 的版本号") });
-    }
-
-    /// <summary>解析 "major.minor[.build]" 形式的版本（与游戏 VersionControl.TryParseVersionString 一致，仅取前两段）。</summary>
-    private static bool TryParseVersionString(string? str, out Version version)
-    {
-        version = null!;
-        if (string.IsNullOrEmpty(str)) return false;
-        var parts = str.Split('.');
-        if (parts.Length < 2) return false;
-        if (!int.TryParse(parts[0], out var major) || !int.TryParse(parts[1], out var minor)) return false;
-        if (major < 0 || minor < 0) return false;
-        version = new Version(major, minor);
-        return true;
-    }
-
-    private static ModVersionFolder MakeFolder(string folder, string path)
-        => new() { Folder = folder, Path = path, Assemblies = FindAssemblies(path) };
-
-    /// <summary>收集 &lt;folder&gt;/Assemblies 下的全部 *.dll（递归子目录，与游戏 GetAllFilesForMod 一致），去重排序返回绝对路径。</summary>
-    private static List<string> FindAssemblies(string folderPath)
-    {
-        var result = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        var asmDir = Path.Combine(folderPath, "Assemblies");
-        if (!Directory.Exists(asmDir)) return result.ToList();
-
-        foreach (var dll in Directory.EnumerateFiles(asmDir, "*.dll", SearchOption.AllDirectories))
-            result.Add(Path.GetFullPath(dll));
-        return result.ToList();
     }
 
     private ModCatalog Scan(RimworldInstall install)
@@ -409,7 +348,8 @@ public class ModCatalogService
                 DirectoryName = Path.GetFileName(dir),
                 Source = source,
                 ModPath = Path.GetFullPath(dir),
-                WorkshopId = ReadPublishedFileId(Path.Combine(dir, "About"))
+                WorkshopId = ReadPublishedFileId(Path.Combine(dir, "About")),
+                LoadFolders = LoadFoldersConfig.ParseFromFile(Path.GetFullPath(dir))
             });
         }
 

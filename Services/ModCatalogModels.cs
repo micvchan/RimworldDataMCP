@@ -25,6 +25,9 @@ public record ModRecord
 
     /// <summary>About 目录中 PublishedFileId.txt 里的数字（创意工坊发布 id）；无该文件时为 null。</summary>
     public string? WorkshopId { get; init; }
+
+    /// <summary>mod 根目录 LoadFolders.xml 解析出的加载目录配置（复刻游戏 ModLoadFolders）；无该文件时按自动版本目录解析。</summary>
+    public LoadFoldersConfig? LoadFolders { get; init; }
 }
 
 /// <summary>搜索结果条目（含匹配度）。</summary>

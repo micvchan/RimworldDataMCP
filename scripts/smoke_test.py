@@ -49,7 +49,7 @@ EXPECTED_TOOLS = [
 ]
 
 # 伪造目录下的预期 mod（本地优先去重后按 Source -> DirectoryName 排序）。
-EXPECTED_ALL_MODS = ["Author.A", "Author.B", "brrainz.achtung"]
+EXPECTED_ALL_MODS = ["Author.A", "Author.B", "lf.loadfolders", "brrainz.achtung"]
 
 
 class CheckFailed(Exception):
@@ -171,6 +171,20 @@ class MockRimworld:
         self._write(g / "Mods" / "ModA" / "Assemblies" / "ModA.dll", b"")
         self._write(g / "Mods" / "ModA" / "1.6" / "Assemblies" / "ModA.Core.dll", b"")
         self._write(g / "Mods" / "ModB" / "About" / "About.xml", self._about("Mod B", "Author.B"))
+        # 本地 mod：ModLF（LoadFolders.xml 配置加载目录，覆盖自动版本目录解析）。
+        self._write(g / "Mods" / "ModLF" / "About" / "About.xml", self._about("Load Folders", "lf.loadfolders"))
+        self._write(
+            g / "Mods" / "ModLF" / "LoadFolders.xml",
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<loadFolders>\n"
+            "  <v1.5>\n"
+            "    <li>Fifteens</li>\n"
+            "    <li>Shared</li>\n"
+            "  </v1.5>\n"
+            "</loadFolders>\n",
+        )
+        self._write(g / "Mods" / "ModLF" / "Fifteens" / "Assemblies" / "LF15.dll", b"")
+        self._write(g / "Mods" / "ModLF" / "Shared" / "Assemblies" / "LFShared.dll", b"")
         # 创意工坊 mod（带 PublishedFileId.txt 与版本目录程序集）。
         w = self.workshop_dir / "730936602"
         self._write(w / "About" / "About.xml", self._about("Achtung!", "brrainz.achtung"))
@@ -268,7 +282,7 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     payload = call_tool(client, "list_mods", {"includeInactive": True})
     data = payload["data"]
     check(data["mods"] == EXPECTED_ALL_MODS, f"includeInactive 应返回全部伪造 mod: {data['mods']}")
-    check(data["count"] == len(EXPECTED_ALL_MODS), "includeInactive count 应等于 3")
+    check(data["count"] == len(EXPECTED_ALL_MODS), "includeInactive count 应等于全部伪造 mod 数")
     print("[ok] list_mods（includeInactive=true，精确匹配伪造 mod）")
 
     payload = call_tool(client, "list_mods", {"includeInactive": True, "verbose": True})
@@ -325,6 +339,16 @@ def run_smoke(client: McpClient, mock: MockRimworld) -> None:
     data = payload["data"]
     check(data["requestedVersion"] == "1.6" and data["resolvedVersion"] == "1.6", "显式 version=1.6 应解析为 1.6")
     print("[ok] get_mod_assemblies（version 参数指定版本）")
+
+    payload = call_tool(client, "get_mod_assemblies", {"mod": "ModLF", "groupByVersion": True})
+    data = payload["data"]
+    check(data["resolvedVersion"] == "1.5", "ModLF 的 loadFolders 应命中 1.5 分组")
+    groups = [g["folder"] for g in data["groups"]]
+    check(groups == ["Shared", "Fifteens"], f"loadFolders 分组应按优先级反向排列: {groups}")
+    check(data["count"] == 2, "ModLF 应加载 2 个配置目录的程序集")
+    names = {Path(a).name for a in data["assemblies"]}
+    check(names == {"LF15.dll", "LFShared.dll"}, f"ModLF 程序集集合不正确: {names}")
+    print("[ok] get_mod_assemblies（LoadFolders.xml 配置覆盖自动解析）")
 
     payload = call_tool(client, "get_mod_assemblies", {"mod": "does_not_exist"})
     check(payload["status"] == "error", "不存在的 mod 应返回 error")

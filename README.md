@@ -14,17 +14,6 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 
 ---
 
-## 特性
-
-- **自动定位**：通过 Steam 注册表（`HKCU\Software\Valve\Steam`）与 `steamapps\libraryfolders.vdf` 多库扫描，自动找到游戏目录（`steamapps\common\RimWorld`）与创意工坊目录（`steamapps\workshop\content\294100`）。
-- **显式覆盖**：支持 MCP 启动参数 `--game-dir` / `--workshop-dir` 显式指定，显式路径优先于自动定位。
-- **用户数据目录**：自动定位 Rimworld 用户数据目录（存档/配置/日志），如 Windows 下 `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios`。
-- **全量 mod 扫描**：扫描本地与创意工坊中所有含 `About/About.xml` 的 mod，解析 `packageId`、`name`，并读取 `About/PublishedFileId.txt` 得到创意工坊 id。
-- **去重规则**：同一包名同时存在于本地与创意工坊时，**本地优先**；去重后仍重复的包名会被报告，查询时返回 `ambiguous_mod` 并建议改用目录名。
-- **激活状态**：读取用户数据目录 `Config/ModsConfig.xml` 的 `activeMods`（无用户数据目录时回退游戏目录 `Config/ModsConfig.xml`），`list_mods` 默认只显示已激活 mod。
-- **游戏版本**：解析游戏目录 `Version.txt`（如 `1.6.4871 rev590`），`get_game_info` 返回完整版本信息，作为 mod 版本目录解析依据。
-- **按版本加载程序集**：复刻游戏 `ModContentPack.InitLoadFolders` 的目录选择逻辑（版本目录 > `Common` > 根目录），`get_mod_assemblies` 默认返回当前游戏版本实际会加载的程序集，支持 `version` 指定其他版本、`groupByVersion=true` 按加载目录分组。
-
 ## 快速开始
 
 ### 环境要求
@@ -193,12 +182,15 @@ dotnet build RimworldDataServer.slnx -c Release
 ]
 ```
 
-**版本目录解析规则**（复刻游戏 `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`，完整推导见 [docs/mod-version-loading.md](docs/mod-version-loading.md)）：
+**加载目录解析规则**（复刻游戏 `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`）：
 
-1. 版本目录：优先 `<mod根>/<major>.<minor>`（如 `1.6`）精确匹配；不存在时扫描所有 `major.minor` 形式的子目录，选**最高且 ≤ 目标版本**者；全部高于目标版本时取最小（游戏兜底行为）。
-2. `Common` 共享目录：存在则加载。
-3. 根目录：始终加载（优先级最低）。
-4. 程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径**高优先级目录优先**（与游戏一致）。
+1. **loadFolders 配置**（`<mod根>/LoadFolders.xml`，部分旧 mod 在 `About/` 下）：命中版本组时只加载配置目录，不再自动补 Common/根目录。匹配顺序：精确版本键（如 `1.6.4871`，v 前缀忽略、组名小写）→ 最高且 ≤ 目标版本的已定义版本（按字符串降序）→ `default` 组。每条 `<li>` 支持 `IfModActive` / `IfModActiveAll` / `IfModNotActive` 激活条件（逗号分隔包名，匹配忽略 `@版本` 后缀），`/` 表示根目录；列表**反向**排序（最后的 `<li>` 优先级最高）。
+2. **版本目录**（无 loadFolders 配置时）：优先 `<mod根>/<major>.<minor>`（如 `1.6`）精确匹配；不存在时扫描所有 `major.minor` 形式的子目录，选**最高且 ≤ 目标版本**者；全部高于目标版本时取最小（游戏兜底行为）。
+3. `Common` 共享目录：存在则加载。
+4. 根目录：始终加载（优先级最低）。
+5. 程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径**高优先级目录优先**（与游戏一致）。
+
+加载逻辑由独立组件 `ModContentResolver`（`Services/ModContentResolver.cs`）提供，输入任意根目录 + 目标版本即可复用。
 
 错误码：
 
@@ -217,7 +209,8 @@ dotnet build RimworldDataServer.slnx -c Release
 - **去重键**：`packageId ?? 目录名`（忽略大小写）。同一键本地条目覆盖创意工坊条目；去重后仍有重复的键记入 `duplicates`，按该包名查询返回 `ambiguous_mod`。
 - **WorkshopId**：取自 mod 的 `About/PublishedFileId.txt` 中的数字；文件缺失或内容非数字时为 `null`。
 - **游戏版本**：解析 `<游戏目录>/Version.txt` 的首个非空行（格式 `major.minor[.build][ revN]`，如 `1.6.4871 rev590`），得到 `versionString` / `versionStringWithRev` / `versionStringWithoutBuild`（即版本目录名 `major.minor`）。文件缺失或无法解析时 `gameVersion` 为 `null`。
-- **按版本解析程序集**：`get_mod_assemblies` 复刻游戏加载逻辑——加载目录按优先级「版本目录 > Common > 根目录」；版本目录精确匹配 `<mod根>/major.minor`，否则取最高 ≤ 目标版本者，全高于目标时取最小；程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径高优先级目录优先。
+- **按版本解析程序集**：`get_mod_assemblies` 复刻游戏加载逻辑——加载目录由 `ModContentResolver` 解析：`LoadFolders.xml` 配置优先（精确版本 → 最高 ≤ 目标 → `default`，`IfMod*` 激活条件过滤），否则按「版本目录 > Common > 根目录」自动选择；程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径高优先级目录优先。
+- **loadFolders 配置**：读取 `<mod根>/LoadFolders.xml`（兜底 `About/LoadFolders.xml`），解析版本组与 `IfModActive`/`IfModActiveAll`/`IfModNotActive` 条件；ModsConfig.xml 无法读取（激活状态未知）时所有条件视为可加载。
 
 ## 开发
 
@@ -226,7 +219,7 @@ dotnet build RimworldDataServer.slnx -c Release
 dotnet test RimworldDataServer.slnx -c Release
 ```
 
-测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、按版本解析程序集（版本目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、工具层 JSON 输出。
+测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、工具层 JSON 输出。
 
 ## 后续规划
 
