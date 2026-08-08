@@ -1,0 +1,375 @@
+using RimworldDataServer.Services;
+
+namespace RimworldDataServer.Tests;
+
+public class ModCatalogServiceTests : IDisposable
+{
+    private readonly TempFolder _temp = new();
+
+    public void Dispose() => _temp.Dispose();
+
+    private (ModCatalogService Service, string GameDir, string WorkshopDir) CreateService()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        var workshopDir = _temp.CreateDir("workshop");
+
+        // UserDataDirOverride 指向不存在的目录，使激活集合读取回退到游戏目录 Config，避免命中真实用户数据。
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            WorkshopDir = workshopDir,
+            UserDataDirOverride = Path.Combine(_temp.Path, "no-user-data")
+        };
+        var service = new ModCatalogService(new RimworldLocator(options));
+        return (service, gameDir, workshopDir);
+    }
+
+    private static string WriteMod(TempFolder temp, string gameDir, string modDirName, string packageId, string? name)
+    {
+        var modDir = Path.Combine(gameDir, "Mods", modDirName);
+        Directory.CreateDirectory(Path.Combine(modDir, "About"));
+        File.WriteAllText(Path.Combine(modDir, "About", "About.xml"),
+            $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModMetaData>
+              <name>{name ?? modDirName}</name>
+              <packageId>{packageId}</packageId>
+            </ModMetaData>
+            """);
+        return modDir;
+    }
+
+    private static string WriteWorkshopMod(TempFolder temp, string workshopDir, string folderId, string packageId, string? name)
+    {
+        var modDir = Path.Combine(workshopDir, folderId);
+        Directory.CreateDirectory(Path.Combine(modDir, "About"));
+        File.WriteAllText(Path.Combine(modDir, "About", "About.xml"),
+            $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModMetaData>
+              <name>{name ?? folderId}</name>
+              <packageId>{packageId}</packageId>
+            </ModMetaData>
+            """);
+        return modDir;
+    }
+
+    [Fact]
+    public void Scan_LocalWinsOverWorkshop()
+    {
+        var (service, gameDir, workshopDir) = CreateService();
+        WriteMod(_temp, gameDir, "LocalDupe", "Author.Dupe", "Local Dupe");
+        WriteWorkshopMod(_temp, workshopDir, "1234567890", "Author.Dupe", "Workshop Dupe");
+
+        var catalog = service.GetCatalog();
+
+        Assert.Single(catalog.Mods);
+        var mod = catalog.Mods[0];
+        Assert.Equal("Author.Dupe", mod.PackageId);
+        Assert.Equal(ModSource.Local, mod.Source);
+        Assert.Equal("LocalDupe", mod.DirectoryName);
+        Assert.Empty(catalog.Duplicates);
+    }
+
+    [Fact]
+    public void Scan_DuplicatePackageId_ReportedInDuplicates()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModOne", "Author.Same", "Mod One");
+        WriteMod(_temp, gameDir, "ModTwo", "Author.Same", "Mod Two");
+
+        var catalog = service.GetCatalog();
+
+        // 有效集合内同名包只保留一条。
+        Assert.Single(catalog.Mods);
+        // 冲突组记录两条。
+        var dup = Assert.Single(catalog.Duplicates);
+        Assert.Equal("Author.Same", dup.Key);
+        Assert.Equal(2, dup.Mods.Count);
+    }
+
+    [Fact]
+    public void Scan_WorkshopDuplicate_ReportedInDuplicates()
+    {
+        var (service, _, workshopDir) = CreateService();
+        WriteWorkshopMod(_temp, workshopDir, "111111", "Author.OnlyWorkshop", "A");
+        WriteWorkshopMod(_temp, workshopDir, "222222", "Author.OnlyWorkshop", "B");
+
+        var catalog = service.GetCatalog();
+        Assert.Single(catalog.Mods);
+        var dup = Assert.Single(catalog.Duplicates);
+        Assert.Equal(2, dup.Mods.Count);
+    }
+
+    [Fact]
+    public void Scan_ModWithoutPackageId_ListedAndResolvableByDirectoryName()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "NoPackage", "", "No Package");
+
+        var catalog = service.GetCatalog();
+        var mod = Assert.Single(catalog.Mods);
+        Assert.Null(mod.PackageId);
+        Assert.Equal("NoPackage", mod.DirectoryName);
+        Assert.Empty(catalog.Duplicates);
+
+        var resolved = service.ResolveMod("NoPackage");
+        Assert.Equal("NoPackage", resolved.DirectoryName);
+    }
+
+    [Fact]
+    public void ResolveMod_ByDirectoryName_And_ByPackageId()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+        WriteMod(_temp, gameDir, "ModB", "Author.ModB", "Mod B");
+
+        Assert.Equal("ModA", service.ResolveMod("ModA").DirectoryName);
+        Assert.Equal("ModA", service.ResolveMod("moda").DirectoryName); // 大小写不敏感
+        Assert.Equal("ModB", service.ResolveMod("Author.ModB").DirectoryName);
+    }
+
+    [Fact]
+    public void ResolveMod_AmbiguousPackageId_Throws()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModOne", "Author.Same", "Mod One");
+        WriteMod(_temp, gameDir, "ModTwo", "Author.Same", "Mod Two");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.ResolveMod("Author.Same"));
+        Assert.Equal("ambiguous_mod", ex.Code);
+        var details = Assert.IsAssignableFrom<IEnumerable<object>>(ex.DetailsPayload);
+        Assert.Equal(2, details.Count());
+    }
+
+    [Fact]
+    public void ResolveMod_NotFound_Throws()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.ResolveMod("Nope"));
+        Assert.Equal("mod_not_found", ex.Code);
+        Assert.NotEmpty(ex.Hints);
+    }
+
+    [Fact]
+    public void GetAssemblies_FindsRootAndVersioned()
+    {
+        var (service, gameDir, _) = CreateService();
+        var modDir = WriteMod(_temp, gameDir, "ModA", "Author.ModA", "Mod A");
+
+        var rootAsm = Path.Combine(modDir, "Assemblies", "Core.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(rootAsm)!);
+        File.WriteAllText(rootAsm, "dummy");
+
+        var versionedAsm = Path.Combine(modDir, "1.5", "Assemblies", "Version.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(versionedAsm)!);
+        File.WriteAllText(versionedAsm, "dummy");
+
+        var resolved = service.ResolveMod("Author.ModA");
+        var assemblies = service.GetAssemblies(resolved);
+
+        Assert.Equal(2, assemblies.Count);
+        Assert.Contains(assemblies, a => a.EndsWith("Core.dll", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(assemblies, a => a.EndsWith("Version.dll", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void GetAssemblies_NoAssemblies_ReturnsEmpty()
+    {
+        var (service, gameDir, _) = CreateService();
+        var modDir = WriteMod(_temp, gameDir, "ModNoAsm", "Author.NoAsm", "No Asm");
+        Directory.CreateDirectory(Path.Combine(modDir, "1.5", "Defs"));
+
+        var assemblies = service.GetAssemblies(service.ResolveMod("ModNoAsm"));
+        Assert.Empty(assemblies);
+    }
+
+    [Fact]
+    public void GetCatalog_WithoutWorkshopDir_OnlyScansLocal()
+    {
+        var gameDir = _temp.CreateDir("game-only");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        WriteMod(_temp, gameDir, "LocalOnly", "Author.LocalOnly", "Local Only");
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir, // 无 workshop
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var service = new ModCatalogService(new RimworldLocator(options));
+
+        var catalog = service.GetCatalog();
+        var mod = Assert.Single(catalog.Mods);
+        Assert.Equal(ModSource.Local, mod.Source);
+    }
+
+    [Fact]
+    public void WorkshopId_ReadsPublishedFileId()
+    {
+        var (service, _, workshopDir) = CreateService();
+        var modDir = WriteWorkshopMod(_temp, workshopDir, "1234567890", "Author.WS", "WS");
+        _temp.CreateFileIn(modDir, "About/PublishedFileId.txt", "9876543210");
+
+        var mod = Assert.Single(service.GetCatalog().Mods);
+        Assert.Equal("9876543210", mod.WorkshopId);
+    }
+
+    [Fact]
+    public void WorkshopId_NullWhenNoPublishedFileId()
+    {
+        var (service, _, workshopDir) = CreateService();
+        WriteWorkshopMod(_temp, workshopDir, "1234567890", "Author.WS", "WS");
+
+        var mod = Assert.Single(service.GetCatalog().Mods);
+        Assert.Null(mod.WorkshopId);
+    }
+
+    [Fact]
+    public void LocalMod_WithPublishedFileId_HasWorkshopId()
+    {
+        var (service, gameDir, _) = CreateService();
+        var modDir = WriteMod(_temp, gameDir, "LocalCopy", "Author.Copy", "Copy");
+        _temp.CreateFileIn(modDir, "About/PublishedFileId.txt", "555");
+
+        var mod = Assert.Single(service.GetCatalog().Mods);
+        Assert.Equal("555", mod.WorkshopId);
+    }
+
+    [Fact]
+    public void ActivePackageIds_ReadFromModsConfig()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModA", "Author.A", "A");
+        WriteMod(_temp, gameDir, "ModB", "Author.B", "B");
+        _temp.CreateFileIn(gameDir, "Config/ModsConfig.xml",
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModsConfigData>
+              <activeMods>
+                <li>ludeon.rimworld</li>
+                <li>Author.A</li>
+              </activeMods>
+            </ModsConfigData>
+            """);
+
+        var catalog = service.GetCatalog();
+        Assert.True(service.IsActive(service.ResolveMod("Author.A")));
+        Assert.False(service.IsActive(service.ResolveMod("Author.B")));
+        Assert.Contains("ludeon.rimworld", catalog.ActivePackageIds);
+        Assert.NotNull(catalog.ModsConfigPath);
+    }
+
+    [Fact]
+    public void ModsConfig_UserDataDirTakesPriorityOverGameDir()
+    {
+        var gameDir = _temp.CreateDir("game");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        WriteMod(_temp, gameDir, "ModA", "Author.A", "A");
+        WriteMod(_temp, gameDir, "ModB", "Author.B", "B");
+
+        var userDataDir = _temp.CreateDir("user-data");
+        _temp.CreateFileIn(userDataDir, "Config/ModsConfig.xml",
+            "<ModsConfigData><activeMods><li>Author.A</li></activeMods></ModsConfigData>");
+        _temp.CreateFileIn(gameDir, "Config/ModsConfig.xml",
+            "<ModsConfigData><activeMods><li>Author.B</li></activeMods></ModsConfigData>");
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UserDataDirOverride = userDataDir,
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var service = new ModCatalogService(new RimworldLocator(options));
+        var catalog = service.GetCatalog();
+
+        // 用户数据目录的 ModsConfig.xml 优先于游戏目录。
+        Assert.True(service.IsActive(service.ResolveMod("Author.A")));
+        Assert.False(service.IsActive(service.ResolveMod("Author.B")));
+        Assert.StartsWith(userDataDir, catalog.ModsConfigPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ActivePackageIds_EmptyWhenNoModsConfig()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "ModA", "Author.A", "A");
+
+        var catalog = service.GetCatalog();
+        Assert.False(service.IsActive(service.ResolveMod("Author.A")));
+        Assert.Null(catalog.ModsConfigPath);
+    }
+
+    [Fact]
+    public void SearchMods_RanksExactOverPrefixOverContains()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "Vanilla", "Vanilla.Exact", "Exact");
+        WriteMod(_temp, gameDir, "VanillaExpanded", "VanillaExpanded.Foo", "VE Foo");
+        WriteMod(_temp, gameDir, "VanillaExt", "Other.VanillaExt", "Other");
+        WriteMod(_temp, gameDir, "MyVanillaClone", "ZZZ.VanillaClone", "Clone");
+
+        var (items, total) = service.SearchMods("Vanilla", false, 10);
+
+        Assert.Equal(4, total);
+        // 目录名精确匹配排第一，得分 100。
+        Assert.Equal("Vanilla.Exact", items[0].Mod.PackageId);
+        Assert.Equal(100, items[0].Score);
+        // 前缀匹配（80）排在包含匹配（60）之前。
+        Assert.True(items[1].Score >= items[2].Score);
+        Assert.True(items[2].Score >= items[3].Score);
+    }
+
+    [Fact]
+    public void SearchMods_RegexMode()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "Alpha", "Author.Alpha", "A");
+        WriteMod(_temp, gameDir, "Beta", "Author.Beta", "B");
+        WriteMod(_temp, gameDir, "Gamma", "Someone.Gamma", "G");
+
+        var (items, total) = service.SearchMods("^Author\\.[AB]", true, 5);
+
+        Assert.Equal(2, total);
+        Assert.Equal(2, items.Count);
+    }
+
+    [Fact]
+    public void SearchMods_InvalidRegex_Throws()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "Alpha", "Author.Alpha", "A");
+
+        var ex = Assert.Throws<ToolErrorException>(() => service.SearchMods("[", true, 5));
+        Assert.Equal("invalid_regex", ex.Code);
+        Assert.NotEmpty(ex.Hints);
+    }
+
+    [Fact]
+    public void SearchMods_DefaultLimitAndClamp()
+    {
+        var (service, gameDir, _) = CreateService();
+        for (int i = 1; i <= 7; i++)
+            WriteMod(_temp, gameDir, $"TestMod{i:D2}", $"Author.Test{i:D2}", $"T{i}");
+
+        var (defaultItems, defaultTotal) = service.SearchMods("Test", false, 5);
+        Assert.Equal(5, defaultItems.Count);
+        Assert.Equal(7, defaultTotal);
+
+        var (clampedItems, _) = service.SearchMods("Test", false, 999);
+        Assert.Equal(7, clampedItems.Count);
+    }
+
+    [Fact]
+    public void SearchMods_EmptyQuery_Throws()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteMod(_temp, gameDir, "Alpha", "Author.Alpha", "A");
+
+        Assert.Throws<ArgumentException>(() => service.SearchMods("", false, 5));
+    }
+}
