@@ -299,6 +299,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `version` | `current` | 目标版本 |
 | `injectTranslation` | `false` | `true` 时返回注入翻译后的 XML（DefInjected 标量字段覆盖，缺失元素补齐） |
 | `language` | `active` | 注入所用语言（friendlyNameEnglish）；省略或 `"active"` 使用激活语言 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`def_not_found`（无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
 
@@ -338,6 +339,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `defName` | — | Def 的 `defName`（与 `name` 二选一；返回继承前原始 XML） |
 | `type` | `null` | 可选的 Def 类型（与模板/Def 类型不匹配时视为未找到） |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`invalid_argument`（`name` 与 `defName` 均未传或同时传入）、`name_not_found`（name 模式无匹配，hints 指向 `search_def_templates`）、`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
 
@@ -382,6 +384,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `limit` | `10` | 返回条数上限（0=全部，实际最大 50） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
 
@@ -422,6 +425,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`def_not_found`（数据库无该 defName）、`invalid_version`、`game_version_unknown`。
 
@@ -465,6 +469,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 | `language` | `active` | 搜索所用语言（friendlyNameEnglish；`xpath=true` 时忽略） |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
 
@@ -489,6 +494,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `limit` | `0` | 返回条数上限（0=全部，最大 10000） |
 | `offset` | `0` | 跳过条数 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`type_not_found`（数据库不存在该类型的任何 Def）、`mod_not_found`、`invalid_version`、`game_version_unknown`。
 
@@ -512,6 +518,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `limit` | `0` | 返回条数上限（0=全部，最大 10000） |
 | `offset` | `0` | 跳过条数 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`mod_not_found`、`invalid_version`、`game_version_unknown`。
 
@@ -535,6 +542,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `mod` | `null` | 来源过滤（包名或目录名）；仅保留含该来源语言目录的语言 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`mod_not_found`、`invalid_version`、`game_version_unknown`。
 
@@ -586,6 +594,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `limit` | `5` | 返回条数上限（0=全部，最大 10000） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
+| `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
 错误码：`invalid_regex`（正则无效）、`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
 
@@ -594,6 +603,7 @@ dotnet build RimworldDataServer.slnx -c Release
 ### Def 数据库
 
 - **构建范围**：游戏数据（`Data/Core` 与 DLC）+ 已激活的本地/创意工坊 mod（`includeInactive=true` 追加未激活 mod 到加载顺序队尾）的全部 `Defs` 与 `Patches` XML，以及各内容包 `Languages` 目录（DefInjected 与 Keyed）。
+- **查询范围**：全部查询工具（`list_def_types` / `list_defs_by_type` / `search_defs` / `get_def_data` / `get_def_patches` / `get_def_template` / `search_def_templates` / `list_languages` / `find_translation`）默认仅查询已激活内容；传入 `includeInactive=true` 可查询含未激活 mod 的数据库（两种范围分开缓存，查询未激活内容前建议先 `initialize_def_database(includeInactive=true)` 预构建）。
 - **缓存与增量更新**：持久化到 `defdb.db`。XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新（`updateMode="incremental"`，报告 `changedFiles`/`addedFiles`/`removedFiles`）；文件无变化直接加载缓存（`cache-hit`）；`forceRefresh=true` 才全量重建。
 - **搜索**：统一内存线性扫描（初始化优先：不建 SQLite/FTS 搜索索引，搜索频率低，不值得为写入付出索引开销）。
 

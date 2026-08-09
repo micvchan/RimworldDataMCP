@@ -12,7 +12,8 @@ public static class GetDefPatchesTool
         [Description("要查询的 Def 的 defName（大小写不敏感）。")] string defName,
         [Description("返回的最大补丁数量（0=返回全部匹配，范围0–10000）。默认 5。")] int limit = 5,
         [Description("分页偏移：跳过前 offset 个匹配结果后再返回。默认 0。")] int offset = 0,
-        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
+        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -20,10 +21,10 @@ public static class GetDefPatchesTool
                 throw new ArgumentException("参数 defName 不能为空。");
 
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
-            var def = catalog.GetDefByDefName(defName.Trim(), version);
+            var def = catalog.GetDefByDefName(defName.Trim(), version, includeInactive);
             var clampedLimit = Math.Clamp(limit, 0, 10000);
             var clampedOffset = Math.Max(0, offset);
-            var result = catalog.GetPatchesForDef(def.DefName, clampedLimit, version, clampedOffset);
+            var result = catalog.GetPatchesForDef(def.DefName, clampedLimit, version, clampedOffset, includeInactive);
 
             return new
             {

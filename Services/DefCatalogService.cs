@@ -311,11 +311,12 @@ public sealed class DefCatalogService
 
     /// <summary>
     /// 按版本获取数据库（懒初始化；缓存优先——未初始化时走与 Initialize 相同的缓存感知流程：cache-hit / 增量 / 全量）。
-    /// 查询固定使用「仅激活内容」（includeInactive=false），不复用含未激活内容的构建结果。
+    /// 查询默认使用「仅激活内容」（includeInactive=false）；查询方法均支持 includeInactive=true
+    /// 显式读取含未激活内容的构建结果（对应 Initialize 的 includeInactive 模式缓存）。
     /// </summary>
     public DefDatabase GetDatabase(string? version = null) => GetDatabase(version, includeInactive: false);
 
-    /// <summary>内部重载：可按 includeInactive 取库（测试用；查询 API 一律走公开的「仅激活」重载）。</summary>
+    /// <summary>内部重载：可按 includeInactive 取库（查询方法按各自 includeInactive 参数透传）。</summary>
     internal DefDatabase GetDatabase(string? version, bool includeInactive)
     {
         var key = DbCacheKey(ResolveVersionKey(version), includeInactive);
@@ -344,12 +345,12 @@ public sealed class DefCatalogService
     }
 
     /// <summary>按 defName（忽略大小写）取有效 Def；未找到抛 def_not_found。</summary>
-    public DefRecord GetDefByDefName(string defName, string? version = null)
+    public DefRecord GetDefByDefName(string defName, string? version = null, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (db.EffectiveDefs.TryGetValue(defName, out var def)) return def;
 
         throw new ToolErrorException(
@@ -359,12 +360,12 @@ public sealed class DefCatalogService
     }
 
     /// <summary>按模板 Name（忽略大小写）返回全部同名模板；未找到抛 name_not_found。</summary>
-    public IReadOnlyList<TemplateRecord> GetTemplatesByName(string name, string? version = null)
+    public IReadOnlyList<TemplateRecord> GetTemplatesByName(string name, string? version = null, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("name 不能为空。", nameof(name));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (db.TemplatesByName.TryGetValue(name, out var list)) return list;
 
         throw new ToolErrorException(
@@ -374,12 +375,12 @@ public sealed class DefCatalogService
     }
 
     /// <summary>按 defName（忽略大小写）返回全部同名 Def 的原始（继承前）记录（含全来源）；未找到抛 def_not_found。</summary>
-    public IReadOnlyList<DefRecord> GetDefsByDefName(string defName, string? version = null)
+    public IReadOnlyList<DefRecord> GetDefsByDefName(string defName, string? version = null, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (db.DefsByDefName.TryGetValue(defName, out var list)) return list;
 
         throw new ToolErrorException(
@@ -392,12 +393,12 @@ public sealed class DefCatalogService
     /// 按 defName 返回可能影响该 Def 的补丁：defName 级（xpath defName 谓词）在前，
     /// type 级（xpath 指向 Def 类型）在后，始终返回。
     /// </summary>
-    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0)
+    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (!db.EffectiveDefs.TryGetValue(defName, out var def))
         {
             throw new ToolErrorException(
@@ -438,12 +439,12 @@ public sealed class DefCatalogService
     /// 无效 xpath 抛 invalid_xpath；未命中任何 Def 时返回空结果（Total=0）。
     /// 命中中的纯模板节点不计入 Defs，仅通过 MatchedTemplateCount 提示（模板用 QueryTemplatesByXPath 查询）。
     /// </summary>
-    public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
+    public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(xpath))
             throw new ArgumentException("xpath 不能为空。", nameof(xpath));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         var analyzer = GetOrCreateAnalyzer(db);
         var result = analyzer.Match(xpath.Trim());
         if (!result.IsValid)
@@ -499,12 +500,12 @@ public sealed class DefCatalogService
     /// mod 非空时对命中结果后置过滤来源。无效 xpath 抛 invalid_xpath；未命中任何节点时返回空结果（Total=0）。
     /// 命中中的有效 Def 同样进入 Nodes（继承前原始 XML），并通过 MatchedDefCount 提示其数量。
     /// </summary>
-    public TemplateXpathQueryResult QueryTemplatesByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
+    public TemplateXpathQueryResult QueryTemplatesByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(xpath))
             throw new ArgumentException("xpath 不能为空。", nameof(xpath));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         var analyzer = GetOrCreateAnalyzer(db);
         var result = analyzer.Match(xpath.Trim());
         if (!result.IsValid)
@@ -627,15 +628,15 @@ public sealed class DefCatalogService
     /// label/description 匹配使用翻译文本（language 参数指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。
     /// 匹配度：defName 精确 100 &gt; 前缀 80 &gt; 包含 60 &gt; label 精确 50 &gt; 前缀 40 &gt; 包含 30 &gt; description 精确 25 &gt; 前缀 20 &gt; 包含 15。
     /// </summary>
-    public SearchResult SearchDefs(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null, int offset = 0)
+    public SearchResult SearchDefs(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null, int offset = 0, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(query))
             throw new ArgumentException("query 不能为空。", nameof(query));
 
         lock (_gate)
         {
-            var db = GetDatabase(version);
-            var lang = ResolveLanguage(version, language);
+            var db = GetDatabase(version, includeInactive);
+            var lang = ResolveLanguage(version, language, includeInactive);
             // 惰性加载：目标语言可能未随构建入内存（仅默认+激活预载）。
             if (lang != null) EnsureLanguageLoaded(db, lang);
 
@@ -665,12 +666,12 @@ public sealed class DefCatalogService
     /// 不匹配 label（模板不一定有 label，且翻译注入发生在模板继承之后，故不搜索 label、不涉及语言）。
     /// 内存实现（原始节点规模远小于 Def，无需 SQLite 加速）。
     /// </summary>
-    public TemplateSearchResult SearchTemplates(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, int offset = 0)
+    public TemplateSearchResult SearchTemplates(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, int offset = 0, bool includeInactive = false)
     {
         if (string.IsNullOrWhiteSpace(query))
             throw new ArgumentException("query 不能为空。", nameof(query));
 
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
 
         ContentPack? modPack = null;
         if (!string.IsNullOrWhiteSpace(mod))
@@ -917,9 +918,9 @@ public sealed class DefCatalogService
     }
 
     /// <summary>按 Def 类型（忽略大小写）列出有效 defName；mod 过滤 + limit/offset 分页（limit=0 全量）。</summary>
-    public ListByTypeResult ListDefsByType(string type, string? mod = null, int limit = 0, int offset = 0, string? version = null)
+    public ListByTypeResult ListDefsByType(string type, string? mod = null, int limit = 0, int offset = 0, string? version = null, bool includeInactive = false)
     {
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (string.IsNullOrWhiteSpace(type) || !db.DefNamesByType.TryGetValue(type, out var defNames))
         {
             throw new ToolErrorException(
@@ -950,9 +951,9 @@ public sealed class DefCatalogService
     }
 
     /// <summary>列出数据库中全部已知 Def 类型（根元素名，忽略大小写去重并排序）；mod 过滤 + limit/offset 分页（limit=0 全量）。</summary>
-    public ListDefTypesResult ListDefTypes(string? mod = null, int limit = 0, int offset = 0, string? version = null)
+    public ListDefTypesResult ListDefTypes(string? mod = null, int limit = 0, int offset = 0, string? version = null, bool includeInactive = false)
     {
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         IEnumerable<string> types = db.DefNamesByType.Keys;
 
         if (!string.IsNullOrWhiteSpace(mod))
@@ -997,9 +998,9 @@ public sealed class DefCatalogService
     // ------------------------------------------------------------------
 
     /// <summary>全部已加载语言（按 folderName 排序）；mod 非空时仅保留含该来源语言目录的语言。</summary>
-    public IReadOnlyList<LanguageRecord> GetLanguages(string? version, string? mod = null)
+    public IReadOnlyList<LanguageRecord> GetLanguages(string? version, string? mod = null, bool includeInactive = false)
     {
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (string.IsNullOrWhiteSpace(mod))
             return db.Localization.Languages;
 
@@ -1017,12 +1018,12 @@ public sealed class DefCatalogService
     }
 
     /// <summary>Def 的翻译后 label/description（回退链：目标语言注入 → 默认语言注入 → 原始值）。</summary>
-    public (string? Label, string? Description) GetTranslatedLabelAndDescription(DefRecord def, string? version, string? language)
+    public (string? Label, string? Description) GetTranslatedLabelAndDescription(DefRecord def, string? version, string? language, bool includeInactive = false)
     {
         lock (_gate)
         {
-            var db = GetDatabase(version);
-            var lang = ResolveLanguage(version, language);
+            var db = GetDatabase(version, includeInactive);
+            var lang = ResolveLanguage(version, language, includeInactive);
             if (lang != null) EnsureLanguageLoaded(db, lang);
             return (TranslatedLabel(def, lang, db.Localization), TranslatedDescription(def, lang, db.Localization));
         }
@@ -1032,9 +1033,9 @@ public sealed class DefCatalogService
     /// 解析语言：显式 language 参数（friendlyNameEnglish，忽略大小写）优先；否则激活语言
     /// （Prefs.xml 的 langFolderName，按 folderName 匹配）；均无效回退默认语言。无任何已加载语言时返回 null。
     /// </summary>
-    public LanguageRecord? ResolveLanguage(string? version, string? language)
+    public LanguageRecord? ResolveLanguage(string? version, string? language, bool includeInactive = false)
     {
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (db.Localization.Languages.Count == 0)
         {
             if (!string.IsNullOrWhiteSpace(language))
@@ -1068,9 +1069,9 @@ public sealed class DefCatalogService
     }
 
     /// <summary>激活语言（Prefs 指定且已加载 → "prefs"；否则默认语言 → "default"；无语言 → ("none", null)）。</summary>
-    public (LanguageRecord? Language, string Source) GetActiveLanguage(string? version)
+    public (LanguageRecord? Language, string Source) GetActiveLanguage(string? version, bool includeInactive = false)
     {
-        var db = GetDatabase(version);
+        var db = GetDatabase(version, includeInactive);
         if (db.Localization.Languages.Count == 0) return (null, "none");
         var prefs = ReadPrefsLanguage();
         if (prefs != null && db.Localization.ByFolderName.TryGetValue(prefs, out var byFolder))
@@ -1090,11 +1091,11 @@ public sealed class DefCatalogService
 
     /// <summary>按字符串搜索指定语言的 Keyed 生效条目：key 精确 100 / 前缀 80 / 包含 60 / value 包含 40；
     /// useRegex=true 时按正则匹配 key（50）/value（25），无效正则抛 invalid_regex。</summary>
-    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0, bool useRegex = false)
+    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0, bool useRegex = false, bool includeInactive = false)
     {
         lock (_gate)
         {
-            var db = GetDatabase(version);
+            var db = GetDatabase(version, includeInactive);
             EnsureLanguageLoaded(db, lang);
             var langId = lang.FolderName.ToLowerInvariant();
             var results = new List<KeyedSearchMatch>();
@@ -1145,11 +1146,11 @@ public sealed class DefCatalogService
     /// field 精确 50 / 前缀 40 / 包含 30，value 包含 25；
     /// useRegex=true 时按正则匹配 defName（50）/field（50）/value（25），无效正则抛 invalid_regex。
     /// </summary>
-    public (List<DefInjectedSearchMatch> Items, int Total) SearchDefInjected(string query, bool useRegex, string? version, LanguageRecord lang, int limit, int offset = 0)
+    public (List<DefInjectedSearchMatch> Items, int Total) SearchDefInjected(string query, bool useRegex, string? version, LanguageRecord lang, int limit, int offset = 0, bool includeInactive = false)
     {
         lock (_gate)
         {
-            var db = GetDatabase(version);
+            var db = GetDatabase(version, includeInactive);
             EnsureLanguageLoaded(db, lang);
             var langId = lang.FolderName.ToLowerInvariant();
             var results = new List<DefInjectedSearchMatch>();
@@ -1325,12 +1326,12 @@ public sealed class DefCatalogService
     }
 
     /// <summary>对 Def 的继承合并 XML 注入翻译（标量字段，缺失元素补齐）；返回注入后 XML 与生效语言 friendlyNameEnglish。</summary>
-    public (string Xml, string? Language) InjectTranslations(DefRecord def, string? version, string? language)
+    public (string Xml, string? Language) InjectTranslations(DefRecord def, string? version, string? language, bool includeInactive = false)
     {
         lock (_gate)
         {
-            var db = GetDatabase(version);
-            var lang = ResolveLanguage(version, language);
+            var db = GetDatabase(version, includeInactive);
+            var lang = ResolveLanguage(version, language, includeInactive);
             if (lang != null) EnsureLanguageLoaded(db, lang);
             var resolved = GetResolvedXml(def);
             if (resolved == null) return (def.RawXml, null);

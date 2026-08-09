@@ -669,6 +669,34 @@ public class DefCacheStoreTests : IDisposable
         Assert.Equal(2, stateInc2.DefCount);
     }
 
+    /// <summary>查询方法支持 includeInactive=true：显式传入后可见未激活 mod 的 Def/类型/语言。</summary>
+    [Fact]
+    public void Query_WithIncludeInactive_SeesInactiveContent()
+    {
+        using var env = new TestEnv();
+        WriteInactiveModLayout(env.Temp, env.GameDir);
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize(includeInactive: true);
+
+        // 未激活 ModB 的 Def：默认不可见，显式 includeInactive=true 可见。
+        Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("Weapon_Dagger"));
+        Assert.Equal("Dagger", service.GetDefByDefName("Weapon_Dagger", includeInactive: true).Label);
+
+        // ListDefsByType / ListDefTypes：includeInactive=true 时纳入未激活来源。
+        var defsByType = service.ListDefsByType("ThingDef", version: null, includeInactive: true);
+        Assert.Contains("Weapon_Dagger", defsByType.DefNames);
+        var defsByTypeActive = service.ListDefsByType("ThingDef");
+        Assert.DoesNotContain("Weapon_Dagger", defsByTypeActive.DefNames);
+
+        var defTypes = service.ListDefTypes(includeInactive: true);
+        Assert.Contains("ThingDef", defTypes.Types);
+
+        // SearchDefs：includeInactive=true 时搜索命中未激活 Def。
+        var search = service.SearchDefs("Weapon_Dagger", limit: 10, includeInactive: true);
+        Assert.Contains(search.Items, m => m.Def.DefName == "Weapon_Dagger");
+    }
+
     /// <summary>重启后懒加载查询：即使缓存是 includeInactive=true 写入的，查询也只返回已激活内容。</summary>
     [Fact]
     public void LazyLoad_AfterInactiveCache_ReturnsOnlyActiveContent()

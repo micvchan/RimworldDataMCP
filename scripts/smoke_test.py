@@ -864,10 +864,28 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                                       "verbose": True}, timeout=90),
                                            "initialize_def_database(includeInactive=true)"))
         inc_count = inc["defCount"]
-        # includeInactive=true 构建后立即查询：查询路径应仍只返回已激活内容（不泄漏未激活 mod）。
-        (d_inc_mode, ms_iso) = measure(f"查询隔离 get_def_data(defName={KNOWN_DEF})", perf,
+        # 默认查询路径应仍只返回已激活内容（不泄漏未激活 mod）；显式 includeInactive=true 才读取含未激活库。
+        (d_inc_mode, ms_iso) = measure(f"默认查询隔离 get_def_data(defName={KNOWN_DEF})", perf,
                                        lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
                                                   "get_def_data(includeInactive 后查询)"))
+
+        # --- includeInactive=true 查询验证（复用刚构建的含未激活库，成本低）---
+        (d_qt, ms_qt_def) = measure("默认查询 list_def_types", perf,
+                                    lambda: ok(call_tool(client, "list_def_types", {}),
+                                               "list_def_types(默认)"))
+        (d_inc_qt, ms_qt_inc) = measure("查询 includeInactive=true list_def_types", perf,
+                                        lambda: ok(call_tool(client, "list_def_types",
+                                                             {"includeInactive": True}),
+                                                   "list_def_types(includeInactive=true)"))
+        check(d_inc_qt.get("total", 0) >= d_qt.get("total", 0),
+              f"includeInactive=true 类型数({d_inc_qt.get('total')}) 应 >= 默认({d_qt.get('total')})")
+        d_inc_knife = ok(call_tool(client, "get_def_data",
+                                   {"defName": KNOWN_DEF, "includeInactive": True}),
+                         "get_def_data(includeInactive=true)")
+        check(d_inc_knife.get("label") == d_inc_mode.get("label"),
+              "includeInactive=true 查询激活 def 结果应与默认一致")
+        print(f"[ok] includeInactive=true 查询：类型 {d_qt.get('total')} → {d_inc_qt.get('total')} "
+              f"（耗时={ms_qt_def:.0f}ms/{ms_qt_inc:.0f}ms）")
         print(f"[ok] includeInactive 构建 updateMode={inc['updateMode']} defCount={inc_count} "
               f"db={format_bytes(inc.get('databaseSizeBytes'))} "
               f"服务端buildDurationMs={inc['buildDurationMs']} 阶段[{format_timings(inc)}] 墙钟={ms_inc:.0f}ms")
@@ -892,15 +910,15 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         if data["defCount"] < inc_count:
             print(f"[ok] includeInactive 差异：仅激活 {data['defCount']} < 含未激活 {inc_count}（本机存在未激活内容）")
 
-        # 查询隔离对比：includeInactive=true 前后查询同一 def，结果必须完全一致（查询固定仅激活）。
+        # 查询隔离对比：includeInactive=true 前后默认查询同一 def，结果必须完全一致（默认查询仅激活）。
         (d_act, ms_cmp) = measure(f"查询隔离对比 get_def_data(defName={KNOWN_DEF})", perf,
                                   lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
                                              "get_def_data(仅激活后查询)"))
         check(d_act.get("label") == d_inc_mode.get("label")
               and d_act.get("parentName") == d_inc_mode.get("parentName")
               and d_act.get("mod") == d_inc_mode.get("mod"),
-              "includeInactive=true 后查询结果应与仅激活一致（查询默认只查已激活内容）")
-        print(f"[ok] 查询隔离：includeInactive=true 初始化后，查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
+              "includeInactive=true 后默认查询结果应与仅激活一致（默认查询只查已激活内容）")
+        print(f"[ok] 查询隔离：includeInactive=true 初始化后，默认查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
     else:
         print("[info] 未激活 mod 测试已跳过（默认关闭，仅测已激活内容）。"
               "如需含未激活的全量构建与性能拆分，请显式传入 --test-inactive（耗时高）。")

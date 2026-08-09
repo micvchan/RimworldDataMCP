@@ -15,7 +15,8 @@ public static class FindTranslationTool
         [Description("目标语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言。")] string? language = null,
         [Description("返回的最大结果数（0=返回全部匹配，范围1–10000）。默认 5。")] int limit = 5,
         [Description("分页偏移：跳过前 offset 个匹配结果后再返回（配合 limit 分页）。默认 0。")] int offset = 0,
-        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
+        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -23,7 +24,7 @@ public static class FindTranslationTool
                 throw new ArgumentException("参数 query 不能为空。");
 
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
-            var lang = catalog.ResolveLanguage(version, language);
+            var lang = catalog.ResolveLanguage(version, language, includeInactive);
             if (lang == null)
             {
                 throw new ToolErrorException(
@@ -38,7 +39,7 @@ public static class FindTranslationTool
 
             if (defInjected)
             {
-                var result = catalog.SearchDefInjected(query.Trim(), regex, version, lang, clampedLimit, clampedOffset);
+                var result = catalog.SearchDefInjected(query.Trim(), regex, version, lang, clampedLimit, clampedOffset, includeInactive);
                 return new
                 {
                     resolvedLanguage = langName,
@@ -62,7 +63,7 @@ public static class FindTranslationTool
                 };
             }
 
-            var keyed = catalog.SearchKeyed(query.Trim(), version, lang, clampedLimit, clampedOffset, regex);
+            var keyed = catalog.SearchKeyed(query.Trim(), version, lang, clampedLimit, clampedOffset, regex, includeInactive);
             return new
             {
                 resolvedLanguage = langName,

@@ -17,7 +17,8 @@ public static class SearchDefsTool
         [Description("返回的最大结果数（默认 10，0=返回全部匹配，范围 0-10000）。")] int limit = 10,
         [Description("分页偏移：跳过前 offset 个匹配结果后再返回。默认 0。")] int offset = 0,
         [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
-        [Description("搜索label、description所用语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言；xpath=true 时忽略。")] string? language = null)
+        [Description("搜索label、description所用语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言；xpath=true 时忽略。")] string? language = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -31,7 +32,7 @@ public static class SearchDefsTool
             // xpath 模式：把 query 作为 XPath 1.0 表达式求值（mod 后置过滤），忽略 regex/type/language。
             if (xpath)
             {
-                var result = catalog.QueryDefsByXPath(query.Trim(), clampedLimit, version, mod, clampedOffset);
+                var result = catalog.QueryDefsByXPath(query.Trim(), clampedLimit, version, mod, clampedOffset, includeInactive);
                 return new
                 {
                     matchedTemplateCount = result.MatchedTemplateCount,
@@ -39,7 +40,7 @@ public static class SearchDefsTool
                     totalMatches = result.Total,
                     results = result.Defs.Select(d =>
                     {
-                        var (label, _) = catalog.GetTranslatedLabelAndDescription(d, version, language);
+                        var (label, _) = catalog.GetTranslatedLabelAndDescription(d, version, language, includeInactive);
                         return new
                         {
                             defName = d.DefName,
@@ -51,8 +52,8 @@ public static class SearchDefsTool
                 };
             }
 
-            var lang = catalog.ResolveLanguage(version, language);
-            var searchResult = catalog.SearchDefs(query.Trim(), regex, type, mod, clampedLimit, version, language, clampedOffset);
+            var lang = catalog.ResolveLanguage(version, language, includeInactive);
+            var searchResult = catalog.SearchDefs(query.Trim(), regex, type, mod, clampedLimit, version, language, clampedOffset, includeInactive);
 
             return new
             {
@@ -60,7 +61,7 @@ public static class SearchDefsTool
                 totalMatches = searchResult.Total,
                 results = searchResult.Items.Select(m =>
                 {
-                    var (label, _) = catalog.GetTranslatedLabelAndDescription(m.Def, version, language);
+                    var (label, _) = catalog.GetTranslatedLabelAndDescription(m.Def, version, language, includeInactive);
                     return new
                     {
                         defName = m.Def.DefName,

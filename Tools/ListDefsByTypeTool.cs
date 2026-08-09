@@ -13,7 +13,8 @@ public static class ListDefsByTypeTool
         [Description("可选的来源过滤：内容包的包名（packageId）或目录名（directoryName），如 \"ludeon.rimworld\"。")] string? mod = null,
         [Description("返回的最大条数（0=全部，默认 0，最大 10000）。")] int limit = 0,
         [Description("跳过前 N 条（分页偏移）。默认 0。")] int offset = 0,
-        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
+        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -24,7 +25,7 @@ public static class ListDefsByTypeTool
 
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
             var clampedLimit = Math.Clamp(limit, 0, 10000);
-            var result = catalog.ListDefsByType(type.Trim(), mod, clampedLimit, offset, version);
+            var result = catalog.ListDefsByType(type.Trim(), mod, clampedLimit, offset, version, includeInactive);
 
             return new
             {

@@ -16,7 +16,8 @@ public static class SearchDefTemplatesTool
         [Description("可选的来源过滤：内容包的包名（packageId）或目录名（directoryName），如 \"ludeon.rimworld\"；xpath=true 时仍生效（后置过滤）。")] string? mod = null,
         [Description("返回的最大结果数（默认 10，0=返回全部匹配，范围 0-10000）。")] int limit = 10,
         [Description("分页偏移：跳过前 offset 个匹配结果后再返回。默认 0。")] int offset = 0,
-        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
+        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -30,7 +31,7 @@ public static class SearchDefTemplatesTool
             // xpath 模式：把 query 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（mod 后置过滤），忽略 regex/type。
             if (xpath)
             {
-                var result = catalog.QueryTemplatesByXPath(query.Trim(), clampedLimit, version, mod, clampedOffset);
+                var result = catalog.QueryTemplatesByXPath(query.Trim(), clampedLimit, version, mod, clampedOffset, includeInactive);
                 return new
                 {
                     matchedDefCount = result.MatchedDefCount,
@@ -48,7 +49,7 @@ public static class SearchDefTemplatesTool
                 };
             }
 
-            var searchResult = catalog.SearchTemplates(query.Trim(), regex, type, mod, clampedLimit, version, clampedOffset);
+            var searchResult = catalog.SearchTemplates(query.Trim(), regex, type, mod, clampedLimit, version, clampedOffset, includeInactive);
 
             return new
             {

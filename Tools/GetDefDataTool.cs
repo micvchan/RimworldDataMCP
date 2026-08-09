@@ -13,7 +13,8 @@ public static class GetDefDataTool
         [Description("可选的 Def 类型过滤（如 \"ThingDef\"，忽略大小写）：与命中的 Def 类型不匹配时视为未找到。")] string? type = null,
         [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
         [Description("是否返回注入翻译后的 XML（按 DefInjected 标量字段覆盖，缺失元素补齐）。默认 false：返回未注入的继承合并 XML。")] bool injectTranslation = false,
-        [Description("注入所用语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言。")] string? language = null)
+        [Description("注入所用语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言。")] string? language = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -23,7 +24,7 @@ public static class GetDefDataTool
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
             var typeFilter = string.IsNullOrWhiteSpace(type) ? null : type.Trim();
 
-            var def = catalog.GetDefByDefName(defName.Trim(), version);
+            var def = catalog.GetDefByDefName(defName.Trim(), version, includeInactive);
             if (typeFilter != null
                 && !string.Equals(def.Type, typeFilter, StringComparison.OrdinalIgnoreCase))
             {
@@ -33,8 +34,8 @@ public static class GetDefDataTool
                     hints: new[] { new ToolErrorHint("search_defs", new { query = defName.Trim() }, "按名称搜索 Def") });
             }
 
-            var db = catalog.GetDatabase(version);
-            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, version);
+            var db = catalog.GetDatabase(version, includeInactive);
+            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, version, includeInactive: includeInactive);
 
             var allSources = db.DefsByDefName.TryGetValue(def.DefName, out var sources)
                 ? sources
@@ -44,7 +45,7 @@ public static class GetDefDataTool
             string? translationLanguage = null;
             if (injectTranslation)
             {
-                (xml, translationLanguage) = catalog.InjectTranslations(def, version, language);
+                (xml, translationLanguage) = catalog.InjectTranslations(def, version, language, includeInactive);
             }
             else
             {

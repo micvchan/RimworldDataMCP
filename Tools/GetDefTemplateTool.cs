@@ -12,7 +12,8 @@ public static class GetDefTemplateTool
         [Description("要查询的模板 Name（与 defName 二选一）。")] string? name = null,
         [Description("要查询的 Def 的 defName（与 name 二选一；返回继承前原始 XML）。")] string? defName = null,
         [Description("可选的 Def 类型过滤（如 \"ThingDef\"，忽略大小写）：与模板/Def 类型不匹配时视为未找到。")] string? type = null,
-        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
+        [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,
+        [Description("是否额外纳入未激活的 mod。默认 false：仅查询已激活内容。")] bool includeInactive = false)
     {
         return ResponseFormatter.TryExecute<object>(() =>
         {
@@ -26,7 +27,7 @@ public static class GetDefTemplateTool
 
             if (hasDefName)
             {
-                var defs = catalog.GetDefsByDefName(defName!.Trim(), version);
+                var defs = catalog.GetDefsByDefName(defName!.Trim(), version, includeInactive);
                 var filtered = typeFilter == null
                     ? defs
                     : defs.Where(d => string.Equals(d.Type, typeFilter, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -45,7 +46,7 @@ public static class GetDefTemplateTool
                 };
             }
 
-            var templates = catalog.GetTemplatesByName(name!.Trim(), version);
+            var templates = catalog.GetTemplatesByName(name!.Trim(), version, includeInactive);
             var filteredTemplates = typeFilter == null
                 ? templates
                 : templates.Where(t => string.Equals(t.Type, typeFilter, StringComparison.OrdinalIgnoreCase)).ToList();

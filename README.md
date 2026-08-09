@@ -299,6 +299,7 @@ Arguments:
 | `version` | `current` | Target version |
 | `injectTranslation` | `false` | When `true`, returns the XML with translations injected (DefInjected scalar fields overridden, missing elements filled in) |
 | `language` | `active` | Language used for injection (friendlyNameEnglish); when omitted or `"active"`, uses the active language |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `def_not_found` (no match; hints point to `search_defs`), `invalid_version`, `game_version_unknown`.
 
@@ -338,6 +339,7 @@ Arguments:
 | `defName` | — | A Def's `defName` (mutually exclusive with `name`; returns raw XML before inheritance) |
 | `type` | `null` | Optional Def type (treated as not found if it does not match the template/Def type) |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `invalid_argument` (neither or both of `name` and `defName` passed), `name_not_found` (no match in name mode; hints point to `search_def_templates`), `def_not_found` (no match in defName mode; hints point to `search_defs`), `invalid_version`, `game_version_unknown`.
 
@@ -382,6 +384,7 @@ Arguments:
 | `limit` | `10` | Maximum number of results (0=all, actually capped at 50) |
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `mod_not_found` (no match for `mod`), `invalid_version`, `game_version_unknown`.
 
@@ -422,6 +425,7 @@ Arguments:
 | `limit` | `5` | Maximum number of results (0=all, actually capped at 50) |
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `def_not_found` (the database has no such defName), `invalid_version`, `game_version_unknown`.
 
@@ -465,6 +469,7 @@ Arguments:
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
 | `language` | `active` | Language used for search (friendlyNameEnglish; ignored when `xpath=true`) |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `mod_not_found` (no match for `mod`), `invalid_version`, `game_version_unknown`.
 
@@ -489,6 +494,7 @@ Arguments:
 | `limit` | `0` | Maximum number of results (0=all, max 10000) |
 | `offset` | `0` | Number of entries to skip |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `type_not_found` (the database has no Defs of that type), `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
@@ -512,6 +518,7 @@ Arguments:
 | `limit` | `0` | Maximum number of results (0=all, max 10000) |
 | `offset` | `0` | Number of entries to skip |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
@@ -535,6 +542,7 @@ Arguments:
 |---|---|---|
 | `mod` | `null` | Source filter (package ID or directory name); keeps only languages that have at least one language directory from that source |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
@@ -586,6 +594,7 @@ Arguments:
 | `limit` | `5` | Maximum number of results (0=all, max 10000) |
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
 Error codes: `invalid_regex` (invalid regex), `language_not_found` (invalid language), `invalid_version`, `game_version_unknown`.
 
@@ -594,6 +603,7 @@ Error codes: `invalid_regex` (invalid regex), `language_not_found` (invalid lang
 ### Def Database
 
 - **Build scope**: All `Defs` and `Patches` XML from game data (`Data/Core` and DLCs) + active local/Workshop mods (with `includeInactive=true`, inactive mods are appended to the end of the load order), plus each content pack's `Languages` directory (DefInjected and Keyed).
+- **Query scope**: All query tools (`list_def_types` / `list_defs_by_type` / `search_defs` / `get_def_data` / `get_def_patches` / `get_def_template` / `search_def_templates` / `list_languages` / `find_translation`) default to active content only; pass `includeInactive=true` to query the database that also contains inactive mods (the two scopes are cached separately, so a prior `initialize_def_database(includeInactive=true)` is recommended before querying inactive content).
 - **Caching and incremental updates**: Persisted to `defdb.db`. When XML files change (mtime/length or added/removed), only the affected files are re-parsed and partially updated (`updateMode="incremental"`, reporting `changedFiles`/`addedFiles`/`removedFiles`); if no files changed, the cache is loaded directly (`cache-hit`); a full rebuild only happens with `forceRefresh=true`.
 - **Search**: Unified in-memory linear scan (initialization-first: no SQLite/FTS search index is built because search frequency is low and the indexing cost for writes is not worth it).
 
