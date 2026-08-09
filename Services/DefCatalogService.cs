@@ -55,9 +55,6 @@ public sealed class DefCatalogService
     /// <summary>本次 Initialize 实际解析的文件相对路径（cache-hit / 索引级更新为 null；全量为全部文件键）。</summary>
     internal IReadOnlyList<string>? LastParsedFiles => _lastParsedFiles;
 
-    /// <summary>最近一次 SearchDefs 走的路径（"sqlite" 或 "memory"；测试断言加速是否生效用）。</summary>
-    internal string? LastSearchMode { get; private set; }
-
     /// <summary>
     /// 初始化指定版本的 Def 数据库：缓存命中直接加载（cache-hit），文件级变化增量更新（incremental），
     /// 未命中/损坏/forceRefresh 全量构建并写入缓存（full）。
@@ -137,7 +134,7 @@ public sealed class DefCatalogService
                         }
                         else
                         {
-                            // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引与 FTS。
+                            // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引。
                             // changed 补丁由 ParseFiles 产生空关联，须按全量 defs 重算（recompute=true），
                             // 并重写持久化补丁索引（ApplyFileChanges 写入的是空关联）。
                             var (changes, languages) = BuildFileChanges(discovery, diff, timings);
@@ -149,7 +146,6 @@ public sealed class DefCatalogService
                                 recomputePatchMatches: true));
                             Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（文件级增量，recompute）");
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
-                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildFts(versionKey, db.EffectiveDefs));
                             if (packOrderChanged || activeOrderChanged)
                                 timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
                             updateMode = "incremental";
@@ -531,9 +527,7 @@ public sealed class DefCatalogService
     }
 
     /// <summary>
-    /// 搜索有效 Def。非正则模式在满足加速条件时候选获取走 SQLite（defName/原始 label/own_description LIKE + FTS5
-    /// + 注入翻译（label/description）LIKE），type/mod 过滤下推 SQL，候选在内存按既有评分规则排序截断，
-    /// 与内存路径结果完全一致；正则模式与不满足加速条件时回退内存线性扫描。
+    /// 搜索有效 Def。统一内存线性扫描（初始化优先：SQLite/FTS 搜索加速已移除，搜索频率低）。
     /// label/description 匹配使用翻译文本（language 参数指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。
     /// 匹配度：defName 精确 100 &gt; 前缀 80 &gt; 包含 60 &gt; label 精确 50 &gt; 前缀 40 &gt; 包含 30 &gt; description 精确 25 &gt; 前缀 20 &gt; 包含 15。
     /// </summary>
@@ -561,27 +555,6 @@ public sealed class DefCatalogService
         var clampedLimit = Math.Clamp(limit, 0, 50);
         var clampedOffset = Math.Max(0, offset);
 
-        // SQLite 加速路径：候选集（defName + 原始 label/description + 注入翻译）是内存全匹配的超集，
-        // 候选记录在内存复用同一套评分/过滤/排序，保证两路径结果一致；SQL 异常返回 null 时回退内存。
-        if (!useRegex && CanUseSqliteSearch(db.Version, query))
-        {
-            var nameCandidates = _cacheStore!.SearchDefNames(db.Version, query, type, mod);
-            var langNames = SearchLangFolderNames(lang, db.Localization);
-            var injCandidates = _cacheStore.SearchDefNamesByInjection(db.Version, query, langNames, type, mod);
-            if (nameCandidates != null && injCandidates != null)
-            {
-                var candidateDefs = new List<DefRecord>();
-                foreach (var defName in nameCandidates.Concat(injCandidates))
-                {
-                    if (db.EffectiveDefs.TryGetValue(defName, out var def))
-                        candidateDefs.Add(def);
-                }
-                LastSearchMode = "sqlite";
-                return ScoreAndRank(candidateDefs, query, useRegex: false, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
-            }
-        }
-
-        LastSearchMode = "memory";
         return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
     }
 
@@ -723,20 +696,8 @@ public sealed class DefCatalogService
         => (string.IsNullOrWhiteSpace(type) || string.Equals(node.Type, type, StringComparison.OrdinalIgnoreCase))
            && (modPack == null || IsSamePack(node.Pack, modPack));
 
-    /// <summary>搜索用语言 folderName 列表：目标语言 + 默认语言（去重；无语言时为空）。</summary>
-    private static List<string> SearchLangFolderNames(LanguageRecord? lang, LocalizationIndex loc)
-    {
-        var result = new List<string>();
-        if (lang == null) return result;
-        result.Add(lang.FolderName);
-        var defLang = loc.DefaultLanguage;
-        if (defLang != null && !string.Equals(defLang.FolderName, lang.FolderName, StringComparison.OrdinalIgnoreCase))
-            result.Add(defLang.FolderName);
-        return result;
-    }
-
     /// <summary>
-    /// 对给定 Def 集合评分 + type/mod 过滤 + 排序 + 截断（内存与 SQLite 路径共用，保证同一份评分逻辑）。
+    /// 对给定 Def 集合评分 + type/mod 过滤 + 排序 + 截断（统一内存路径）。
     /// label/description 使用翻译文本（lang 为 null 时即原始值）。
     /// </summary>
     private static SearchResult ScoreAndRank(
@@ -852,31 +813,6 @@ public sealed class DefCatalogService
             && eng.TryGetValue(key, out var e2) && !e2.IsPlaceholder)
             return e2.Value;
         return null;
-    }
-
-    /// <summary>
-    /// SQLite 加速是否可安全启用：该版本已持久化到缓存 + FTS trigram 可用 + 查询长度 ≥ 3
-    /// + 查询为 FTS 安全字符。满足时 defName LIKE + label FTS 候选集是内存全匹配的超集；
-    /// 不满足（如 label 查询过短、含 FTS 语法字符）时回退内存，保证结果一致。
-    /// </summary>
-    private bool CanUseSqliteSearch(string version, string query)
-    {
-        if (_cacheStore == null) return false;
-        if (!_cacheStore.Has(version)) return false;
-        if (!_cacheStore.FtsTrigram) return false;
-        if (query.Length < 3) return false;
-        if (!IsFtsSafeQuery(query)) return false;
-        return true;
-    }
-
-    /// <summary>查询仅含字母/数字/空格/下划线时，FTS5 MATCH（phrase）等价于字面子串匹配；含其他字符（如 " ( ) * -）时回退内存。</summary>
-    private static bool IsFtsSafeQuery(string query)
-    {
-        foreach (var c in query)
-        {
-            if (!char.IsLetterOrDigit(c) && c != ' ' && c != '_') return false;
-        }
-        return true;
     }
 
     /// <summary>按 Def 类型（忽略大小写）列出有效 defName；mod 过滤 + limit/offset 分页（limit=0 全量）。</summary>

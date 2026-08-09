@@ -77,7 +77,8 @@ public sealed record StoredFingerprint
 /// <summary>
 /// Def 数据库 SQLite 持久化层：单文件缓存（defdb.db），低层行级读写，不做索引重算。
 /// 缓存键 = 版本键（"major.minor"）。所有写操作在单事务内完成（BEGIN IMMEDIATE）；
-/// FTS5 全文索引（defs_fts，优先 trigram 分词，SQLite ≥ 3.34，否则 unicode61）。
+/// 写入全部批量（多行 VALUES + UPSERT）。初始化优先：不建二级索引、无 FTS5 全文索引
+/// （搜索统一走内存路径，搜索频率低，不值得为它付出写入开销）。
 /// 损坏容错：Has / TryReadStoredFingerprint 对 SqliteException / IOException / schema 不兼容一律返回 false / null。
 /// </summary>
 public sealed class DefCacheStore
@@ -86,8 +87,6 @@ public sealed class DefCacheStore
 
     private readonly object _gate = new();
     private bool _schemaReady;
-    private bool _ftsAvailable;
-    private bool _ftsTrigram;
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = false };
 
     public DefCacheStore(string cacheDir)
@@ -102,12 +101,6 @@ public sealed class DefCacheStore
 
     /// <summary>defdb.db 完整路径。</summary>
     public string CachePath { get; }
-
-    /// <summary>FTS5 全文索引可用（defs_fts 建表成功）。</summary>
-    public bool FtsAvailable => _ftsAvailable;
-
-    /// <summary>FTS 使用了 trigram 分词（SQLite ≥ 3.34）；false 表示回退 unicode61（或 FTS 不可用）。</summary>
-    public bool FtsTrigram => _ftsTrigram;
 
     /// <summary>该版本缓存存在且 schema 可用（meta 中有该版本行）。损坏/缺失/不兼容返回 false。</summary>
     public bool Has(string version)
@@ -143,7 +136,7 @@ public sealed class DefCacheStore
         }
     }
 
-    /// <summary>事务全量写入：删除该版本全部行（含 FTS），再批量插入全部记录 + cache_files + meta，并重建 FTS。</summary>
+    /// <summary>分块事务全量写入：删除该版本全部行，再分批插入全部记录 + cache_files + meta（meta 最后写）。</summary>
     public void WriteFull(string version, DefDatabase db, bool activeModsKnown)
     {
         lock (_gate)
@@ -500,7 +493,7 @@ public sealed class DefCacheStore
         };
     }
 
-    /// <summary>增量：按 (packId, file) 删/插行 + 更新 cache_files；语言文件变化时重写语言目录并重算生效条目。FTS 由调用方在重算后调用 RebuildFts 刷新。</summary>
+    /// <summary>增量：按 (packId, file) 删/插行 + 更新 cache_files；语言文件变化时重写语言目录并重算生效条目。</summary>
     public void ApplyFileChanges(string version, IReadOnlyList<FileChange> changes, IReadOnlyList<LanguageRecord> languages)
     {
         if (changes.Count == 0) return;
@@ -569,21 +562,6 @@ public sealed class DefCacheStore
         }
     }
 
-    /// <summary>重建该版本 FTS 索引（先删后插全部有效 Def 的 def_name + label）。</summary>
-    public void RebuildFts(string version, IEnumerable<KeyValuePair<string, DefRecord>> effectiveDefs)
-    {
-        lock (_gate)
-        {
-            if (!File.Exists(CachePath)) return;
-            using var conn = OpenConnection();
-            EnsureSchema(conn);
-            if (!_ftsAvailable) return;
-            using var tx = conn.BeginTransaction(deferred: false);
-            RebuildFtsCore(conn, tx, version, effectiveDefs);
-            tx.Commit();
-        }
-    }
-
     /// <summary>
     /// 重写该版本的补丁行与关联索引（patches/patch_defs/patch_types）：先删后按 db.Patches 重插。
     /// 文件级增量路径 changed 补丁由 ParseFiles 产出空关联，须按全量 defs 重算（recompute）后落库，
@@ -622,176 +600,6 @@ public sealed class DefCacheStore
             tx.Commit();
         }
     }
-
-    /// <summary>搜索候选 defName 数量上限（调用方在内存评分后截断到最终 limit）。</summary>
-    public const int SearchCandidateLimit = 5000;
-
-    /// <summary>
-    /// 搜索候选 defName（DISTINCT，可能超过最终 limit）：trigram 可用且 query.Length ≥ 3 时由 FTS 双表提供——
-    /// defs_fts（defName + label）与 defs_fts_desc（own_description），MATCH（phrase）等价子串匹配，
-    /// 是内存 defName 精确/前缀/包含与 label/description 子串匹配的超集，避免 defs 表 LIKE 全表扫描；
-    /// 否则回退 defs 表 LIKE（忽略大小写，通配符转义为字面量）。
-    /// type/mod 过滤下推 SQL（type 忽略大小写；mod 匹配 pack_id 或 content_packs.directory_name，忽略大小写）；
-    /// 来源 UNION 后按 defs 表复核过滤。空结果返回空列表；
-    /// 缓存缺失 / 任何 SQLite 或 IO 异常返回 null（调用方回退内存路径）。
-    /// </summary>
-    public List<string>? SearchDefNames(string version, string query, string? type, string? mod, int limit = SearchCandidateLimit)
-    {
-        try
-        {
-            lock (_gate)
-            {
-                if (!File.Exists(CachePath)) return null;
-                using var conn = OpenConnection();
-                EnsureSchema(conn);
-
-                // trigram 分词下 FTS MATCH（phrase）等价于子串匹配（query ≥ 3 字符），是内存
-                // defName 精确/前缀/包含与 label/description 子串匹配的超集；调用方（SearchDefs）
-                // 仅在 trigram 可用时启用 SQLite 路径。此处由 FTS 双表（defs_fts: defName+label、
-                // defs_fts_desc: own_description）直接提供候选，避免 defs 表 LIKE 全表扫描（约 40ms，
-                // 搜索主瓶颈）。trigram 不可用（防御：unicode61 无子串语义）时回退 defs LIKE 原路径。
-                var useFts = _ftsAvailable && _ftsTrigram && query.Length >= 3;
-                var typeClause = string.IsNullOrWhiteSpace(type)
-                    ? string.Empty
-                    : "AND LOWER(d2.type) = LOWER($type)";
-                var modClause = string.IsNullOrWhiteSpace(mod)
-                    ? string.Empty
-                    : """
-                      AND (LOWER(d2.pack_id) = LOWER($mod) OR EXISTS (
-                          SELECT 1 FROM content_packs cp
-                          WHERE cp.version = d2.version AND cp.pack_id = d2.pack_id
-                            AND LOWER(cp.directory_name) = LOWER($mod)))
-                      """;
-                var sql = useFts
-                    ? $"""
-                      SELECT DISTINCT x.def_name FROM (
-                          SELECT f.def_name FROM defs_fts f WHERE f.version = $version AND f.defs_fts MATCH $term
-                          UNION SELECT g.def_name FROM defs_fts_desc g WHERE g.version = $version AND g.defs_fts_desc MATCH $term
-                      ) x
-                      WHERE EXISTS (
-                          SELECT 1 FROM defs d2
-                          WHERE d2.version = $version AND d2.def_name = x.def_name
-                          {typeClause}
-                          {modClause}
-                      )
-                      LIMIT $limit
-                      """
-                    : $"""
-                      SELECT DISTINCT x.def_name FROM (
-                          SELECT d.def_name FROM defs d
-                          WHERE d.version = $version
-                            AND (d.def_name LIKE $prefix ESCAPE '\'
-                                 OR d.def_name LIKE $contains ESCAPE '\'
-                                 OR d.own_description LIKE $contains ESCAPE '\')
-                      ) x
-                      WHERE EXISTS (
-                          SELECT 1 FROM defs d2
-                          WHERE d2.version = $version AND d2.def_name = x.def_name
-                          {typeClause}
-                          {modClause}
-                      )
-                      LIMIT $limit
-                      """;
-
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = sql;
-                cmd.Parameters.AddWithValue("$version", version);
-                if (useFts)
-                {
-                    cmd.Parameters.AddWithValue("$term", BuildFtsTerm(query));
-                }
-                else
-                {
-                    var like = EscapeLikePattern(query);
-                    cmd.Parameters.AddWithValue("$prefix", like + "%");
-                    cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
-                }
-                if (!string.IsNullOrWhiteSpace(type)) cmd.Parameters.AddWithValue("$type", type);
-                if (!string.IsNullOrWhiteSpace(mod)) cmd.Parameters.AddWithValue("$mod", mod);
-                cmd.Parameters.AddWithValue("$limit", limit);
-
-                var result = new List<string>();
-                using var reader = cmd.ExecuteReader();
-                while (reader.Read()) result.Add(reader.GetString(0));
-                return result;
-            }
-        }
-        catch (SqliteException) { return null; }
-        catch (IOException) { return null; }
-    }
-
-    /// <summary>将 LIKE 通配符（\ % _）转义为字面量，保证 SQL 子串匹配与内存 Contains/StartsWith（OrdinalIgnoreCase）一致。</summary>
-    private static string EscapeLikePattern(string s)
-        => s.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
-
-    /// <summary>
-    /// 按注入翻译匹配候选 defName：def_injected 表（指定语言的 label/description 字段）value 子串匹配，
-    /// 返回命中的 defName（DISTINCT，按 defs 表复核 type/mod 过滤）。缓存缺失 / SQL 异常返回 null（调用方回退内存）。
-    /// </summary>
-    public List<string>? SearchDefNamesByInjection(string version, string query, IReadOnlyList<string> langFolderNames, string? type, string? mod, int limit = SearchCandidateLimit)
-    {
-        try
-        {
-            lock (_gate)
-            {
-                if (!File.Exists(CachePath)) return null;
-                using var conn = OpenConnection();
-                EnsureSchema(conn);
-
-                var langPlaceholders = new List<string>();
-                for (int i = 0; i < langFolderNames.Count; i++) langPlaceholders.Add($"$lang{i}");
-                if (langPlaceholders.Count == 0) return new List<string>();
-
-                var typeClause = string.IsNullOrWhiteSpace(type)
-                    ? string.Empty
-                    : "AND LOWER(d2.type) = LOWER($type)";
-                var modClause = string.IsNullOrWhiteSpace(mod)
-                    ? string.Empty
-                    : """
-                      AND (LOWER(d2.pack_id) = LOWER($mod) OR EXISTS (
-                          SELECT 1 FROM content_packs cp
-                          WHERE cp.version = d2.version AND cp.pack_id = d2.pack_id
-                            AND LOWER(cp.directory_name) = LOWER($mod)))
-                      """;
-                var like = EscapeLikePattern(query);
-                var sql = $"""
-                    SELECT DISTINCT di.def_name FROM def_injected di
-                    WHERE di.version = $version
-                      AND di.folder_name IN ({string.Join(", ", langPlaceholders)})
-                      AND LOWER(di.field) IN ('label', 'description')
-                      AND di.value LIKE $contains ESCAPE '\'
-                      AND EXISTS (
-                          SELECT 1 FROM defs d2
-                          WHERE d2.version = $version AND d2.def_name = di.def_name
-                          {typeClause}
-                          {modClause}
-                      )
-                    LIMIT $limit
-                    """;
-
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = sql;
-                cmd.Parameters.AddWithValue("$version", version);
-                for (int i = 0; i < langFolderNames.Count; i++)
-                    cmd.Parameters.AddWithValue($"$lang{i}", langFolderNames[i]);
-                cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
-                if (!string.IsNullOrWhiteSpace(type)) cmd.Parameters.AddWithValue("$type", type);
-                if (!string.IsNullOrWhiteSpace(mod)) cmd.Parameters.AddWithValue("$mod", mod);
-                cmd.Parameters.AddWithValue("$limit", limit);
-
-                var result = new List<string>();
-                using var reader = cmd.ExecuteReader();
-                while (reader.Read()) result.Add(reader.GetString(0));
-                return result;
-            }
-        }
-        catch (SqliteException) { return null; }
-        catch (IOException) { return null; }
-    }
-
-    /// <summary>构造 FTS5 MATCH 的 phrase 查询词（双引号包裹，内部引号翻倍），trigram 下等价于子串匹配。</summary>
-    private static string BuildFtsTerm(string query)
-        => "\"" + query.Replace("\"", "\"\"") + "\"";
 
     // ------------------------------------------------------------------
     // 内部：schema / 连接
@@ -872,10 +680,6 @@ public sealed class DefCacheStore
                     raw_xml TEXT NOT NULL,
                     PRIMARY KEY (version, pack_id, file, seq)
                 );
-                CREATE INDEX IF NOT EXISTS idx_defs_name ON defs(def_name);
-                CREATE INDEX IF NOT EXISTS idx_defs_type ON defs(type);
-                CREATE INDEX IF NOT EXISTS idx_defs_type_name ON defs(type, def_name);
-                CREATE INDEX IF NOT EXISTS idx_defs_pack ON defs(pack_id);
                 CREATE TABLE IF NOT EXISTS templates (
                     version TEXT NOT NULL,
                     pack_id TEXT NOT NULL,
@@ -892,7 +696,6 @@ public sealed class DefCacheStore
                     raw_xml TEXT NOT NULL,
                     PRIMARY KEY (version, pack_id, file, seq)
                 );
-                CREATE INDEX IF NOT EXISTS idx_templates_name ON templates(name);
                 CREATE TABLE IF NOT EXISTS patches (
                     version TEXT NOT NULL,
                     patch_id INTEGER NOT NULL,
@@ -978,7 +781,6 @@ public sealed class DefCacheStore
                     file_path TEXT NOT NULL,
                     PRIMARY KEY (version, folder_name, key)
                 );
-                CREATE INDEX IF NOT EXISTS idx_keyed_value ON keyed(value);
                 CREATE TABLE IF NOT EXISTS def_injected (
                     version TEXT NOT NULL,
                     folder_name TEXT NOT NULL,
@@ -994,69 +796,20 @@ public sealed class DefCacheStore
                     file_path TEXT NOT NULL,
                     PRIMARY KEY (version, folder_name, def_type, def_name, field)
                 );
-                CREATE INDEX IF NOT EXISTS idx_def_injected_name ON def_injected(def_name);
-                CREATE INDEX IF NOT EXISTS idx_def_injected_value ON def_injected(value);
                 """;
             cmd.ExecuteNonQuery();
         }
 
-        // FTS5：优先 trigram（SQLite ≥ 3.34），否则回退 unicode61；建表失败跳过 FTS（不报错）。
-        // defs_fts 覆盖 defName + 有效 label；defs_fts_desc 覆盖原始 own_description（无继承、可直接迁移回填）。
-        // 两者共同使 trigram 下的搜索候选完全由 FTS 提供，避免 defs 表 LIKE 全表扫描（约 40ms，搜索主瓶颈）。
-        try
+        // 旧缓存清理：移除已废弃的二级索引（初始化优先：写入开销大、搜索收益小；搜索走内存路径）。
+        foreach (var idx in new[]
+                 {
+                     "idx_defs_name", "idx_defs_type", "idx_defs_type_name", "idx_defs_pack",
+                     "idx_templates_name", "idx_keyed_value", "idx_def_injected_name", "idx_def_injected_value"
+                 })
         {
-            string sqliteVersion;
-            using (var ver = conn.CreateCommand())
-            {
-                ver.CommandText = "SELECT sqlite_version()";
-                sqliteVersion = (string)ver.ExecuteScalar()!;
-            }
-            _ftsTrigram = SqliteVersionAtLeast(sqliteVersion, 3, 34);
-            var tokenizer = _ftsTrigram ? "trigram" : "unicode61";
-
-            var hasFtsTable = false;
-            using (var check = conn.CreateCommand())
-            {
-                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts'";
-                hasFtsTable = Convert.ToInt64(check.ExecuteScalar()) > 0;
-            }
-            if (!hasFtsTable)
-            {
-                using var fts = conn.CreateCommand();
-                fts.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS defs_fts USING fts5(version UNINDEXED, def_name, label, tokenize='{tokenizer}')";
-                fts.ExecuteNonQuery();
-            }
-
-            var hasDescTable = false;
-            using (var check = conn.CreateCommand())
-            {
-                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts_desc'";
-                hasDescTable = Convert.ToInt64(check.ExecuteScalar()) > 0;
-            }
-            if (!hasDescTable)
-            {
-                using var ftsDesc = conn.CreateCommand();
-                ftsDesc.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS defs_fts_desc USING fts5(version UNINDEXED, def_name, description, tokenize='{tokenizer}')";
-                ftsDesc.ExecuteNonQuery();
-                // 旧缓存升级：defs 已有数据时一次性回填（新空库由 RebuildFtsCore 填充）。
-                using (var tx = conn.BeginTransaction())
-                {
-                    using var backfill = conn.CreateCommand();
-                    backfill.Transaction = tx;
-                    backfill.CommandText = """
-                        INSERT INTO defs_fts_desc(version, def_name, description)
-                        SELECT version, def_name, own_description FROM defs
-                        """;
-                    backfill.ExecuteNonQuery();
-                    tx.Commit();
-                }
-            }
-            _ftsAvailable = true;
-        }
-        catch (SqliteException)
-        {
-            _ftsAvailable = false;
-            _ftsTrigram = false;
+            using var drop = conn.CreateCommand();
+            drop.CommandText = $"DROP INDEX IF EXISTS {idx}";
+            drop.ExecuteNonQuery();
         }
 
         _schemaReady = true;
@@ -1080,7 +833,6 @@ public sealed class DefCacheStore
         catch (IOException) { /* 删除失败可忽略，后续操作会再报错 */ }
         catch (UnauthorizedAccessException) { /* 同上 */ }
         _schemaReady = false;
-        _ftsAvailable = false;
     }
 
     // ------------------------------------------------------------------
@@ -1090,27 +842,74 @@ public sealed class DefCacheStore
     private void WriteFullCore(string version, DefDatabase db, bool activeModsKnown)
     {
         using var conn = OpenConnection();
+        // 全量重建写入的是「可丢弃缓存」：关掉 synchronous 消除每次提交的 WAL fsync，加大页缓存减少换页，
+        // temp_store=MEMORY 让 RecomputeEffective 的窗口排序走内存。崩溃/掉电最多导致缓存损坏，
+        // 已由损坏容错自动重建（Has / TryReadStoredFingerprint 返回 false / null），语义安全。
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA synchronous=OFF; PRAGMA cache_size=20000; PRAGMA temp_store=MEMORY;";
+            pragma.ExecuteNonQuery();
+        }
         EnsureSchema(conn);
-        using var tx = conn.BeginTransaction(deferred: false);
-        DeleteVersionRows(conn, tx, version);
 
-        foreach (var pack in db.ContentPacks)
-            InsertContentPack(conn, tx, version, pack);
+        // 分块提交：全量写入数据量达数百 MB，单事务提交时把整段 WAL 一次性冲刷到磁盘极慢（实测 ~4s）。
+        // 每块独立事务，WAL 随提交渐进落盘；meta 最后写入——任一块崩溃都只留下无 meta 的部分数据，
+        // Has(version) 返回 false，下次全量重建，语义与单事务一致（不会读到半成品）。
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            DeleteVersionRows(conn, tx, version);
+            var packs = new BatchWriter(conn, tx,
+                "INSERT INTO content_packs (version, pack_id, kind, package_id, name, directory_name, root_path, load_order, is_active) VALUES ", 9);
+            foreach (var pack in db.ContentPacks)
+                packs.Add(version, pack.PackageId, pack.Kind.ToString(), pack.PackageId, pack.Name, pack.DirectoryName,
+                    pack.RootPath, pack.LoadOrder, pack.IsActive ? 1 : 0);
+            packs.Flush();
+            tx.Commit();
+        }
 
-        InsertDefs(conn, tx, version, db.Defs);
-        InsertTemplates(conn, tx, version, db.Templates);
-        InsertPatches(conn, tx, version, db.Patches);
-        foreach (var file in db.Fingerprint.Files)
-            UpsertCacheFile(conn, tx, version, file);
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            InsertDefs(conn, tx, version, db.Defs);
+            tx.Commit();
+        }
 
-        RewriteLanguages(conn, tx, version, db.Localization.Languages);
-        InsertKeyedRaw(conn, tx, version, db.Localization.KeyedContributions);
-        InsertDefInjectedRaw(conn, tx, version, db.Localization.DefInjectedContributions);
-        RecomputeEffective(conn, tx, version);
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            InsertTemplates(conn, tx, version, db.Templates);
+            InsertPatches(conn, tx, version, db.Patches);
+            tx.Commit();
+        }
 
-        RebuildFtsCore(conn, tx, version, db.EffectiveDefs);
-        InsertMeta(conn, tx, version, "full", activeModsKnown, db);
-        tx.Commit();
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            var files = new BatchWriter(conn, tx,
+                "INSERT INTO cache_files (version, pack_id, file_key, path, length, mtime_utc_ticks, is_patch, kind) VALUES ", 8);
+            foreach (var file in db.Fingerprint.Files)
+                files.Add(version, file.PackId, file.Key, file.Path, file.Length, file.MtimeUtcTicks, file.IsPatch ? 1 : 0,
+                    file.Kind.ToString());
+            files.Flush();
+            tx.Commit();
+        }
+
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            RewriteLanguages(conn, tx, version, db.Localization.Languages);
+            InsertKeyedRaw(conn, tx, version, db.Localization.KeyedContributions);
+            InsertDefInjectedRaw(conn, tx, version, db.Localization.DefInjectedContributions);
+            tx.Commit();
+        }
+
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            RecomputeEffective(conn, tx, version);
+            tx.Commit();
+        }
+
+        using (var tx = conn.BeginTransaction(deferred: false))
+        {
+            InsertMeta(conn, tx, version, "full", activeModsKnown, db);
+            tx.Commit();
+        }
     }
 
     private static void DeleteVersionRows(SqliteConnection conn, SqliteTransaction tx, string version)
@@ -1139,39 +938,6 @@ public sealed class DefCacheStore
             cmd.Parameters.AddWithValue("$version", version);
             cmd.ExecuteNonQuery();
         }
-        DeleteFtsVersionRows(conn, tx, version);
-    }
-
-    private static void DeleteFtsVersionRows(SqliteConnection conn, SqliteTransaction tx, string version)
-    {
-        // FTS 表可能不存在（建表失败时跳过 FTS），动态探测。
-        if (!FtsTableExists(conn, tx)) return;
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "DELETE FROM defs_fts WHERE version = $version";
-        cmd.Parameters.AddWithValue("$version", version);
-        cmd.ExecuteNonQuery();
-        if (FtsDescTableExists(conn, tx))
-        {
-            cmd.CommandText = "DELETE FROM defs_fts_desc WHERE version = $version";
-            cmd.ExecuteNonQuery();
-        }
-    }
-
-    private static bool FtsTableExists(SqliteConnection conn, SqliteTransaction tx)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts'";
-        return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
-    }
-
-    private static bool FtsDescTableExists(SqliteConnection conn, SqliteTransaction tx)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts_desc'";
-        return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
     }
 
     private static void InsertContentPack(SqliteConnection conn, SqliteTransaction tx, string version, ContentPack pack)
@@ -1196,6 +962,7 @@ public sealed class DefCacheStore
 
     private static void InsertDefs(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<DefRecord> defs)
     {
+        // 大数据表用预编译单行循环（SQLite 内嵌无往返，多行 VALUES 反而因每次编译大语句更慢）。
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
@@ -1257,53 +1024,39 @@ public sealed class DefCacheStore
 
     private static void InsertPatches(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<PatchRecord> patches)
     {
+        var rows = new List<(int PatchId, PatchRecord Patch)>();
         int patchId = 0;
         foreach (var patch in patches)
-        {
-            patchId++;
-            InsertPatch(conn, tx, version, patchId, patch);
-        }
+            rows.Add((++patchId, patch));
+        InsertPatchesBatched(conn, tx, version, rows);
     }
 
     private static void InsertPatch(SqliteConnection conn, SqliteTransaction tx, string version, int patchId, PatchRecord patch)
+        => InsertPatchesBatched(conn, tx, version, new[] { (patchId, patch) });
+
+    /// <summary>批量写补丁行 + 关联行（patch_defs / patch_types，多行 VALUES），替换逐关联行新建 Command。</summary>
+    private static void InsertPatchesBatched(
+        SqliteConnection conn, SqliteTransaction tx, string version,
+        IReadOnlyList<(int PatchId, PatchRecord Patch)> rows)
     {
-        using (var cmd = conn.CreateCommand())
+        var patches = new BatchWriter(conn, tx,
+            "INSERT INTO patches (version, patch_id, pack_id, file, file_path, operation, xpaths_json, raw_xml) VALUES ", 8);
+        var patchDefs = new BatchWriter(conn, tx,
+            "INSERT INTO patch_defs (version, patch_id, def_name) VALUES ", 3);
+        var patchTypes = new BatchWriter(conn, tx,
+            "INSERT INTO patch_types (version, patch_id, type) VALUES ", 3);
+        foreach (var (patchId, patch) in rows)
         {
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO patches (version, patch_id, pack_id, file, file_path, operation, xpaths_json, raw_xml)
-                VALUES ($version, $patch_id, $pack_id, $file, $file_path, $operation, $xpaths_json, $raw_xml)
-                """;
-            cmd.Parameters.AddWithValue("$version", version);
-            cmd.Parameters.AddWithValue("$patch_id", patchId);
-            cmd.Parameters.AddWithValue("$pack_id", patch.Pack.PackageId);
-            cmd.Parameters.AddWithValue("$file", patch.File);
-            cmd.Parameters.AddWithValue("$file_path", patch.FilePath);
-            cmd.Parameters.AddWithValue("$operation", patch.Operation);
-            cmd.Parameters.AddWithValue("$xpaths_json", JsonSerializer.Serialize(patch.XPaths, JsonOpts));
-            cmd.Parameters.AddWithValue("$raw_xml", patch.RawXml);
-            cmd.ExecuteNonQuery();
+            patches.Add(version, patchId, patch.Pack.PackageId, patch.File, patch.FilePath, patch.Operation,
+                JsonSerializer.Serialize(patch.XPaths, JsonOpts), patch.RawXml);
+            foreach (var defName in patch.MatchedDefNames)
+                patchDefs.Add(version, patchId, defName);
+            foreach (var type in patch.MatchedTypes)
+                patchTypes.Add(version, patchId, type);
         }
-        foreach (var defName in patch.MatchedDefNames)
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "INSERT INTO patch_defs (version, patch_id, def_name) VALUES ($version, $patch_id, $def_name)";
-            cmd.Parameters.AddWithValue("$version", version);
-            cmd.Parameters.AddWithValue("$patch_id", patchId);
-            cmd.Parameters.AddWithValue("$def_name", defName);
-            cmd.ExecuteNonQuery();
-        }
-        foreach (var type in patch.MatchedTypes)
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "INSERT INTO patch_types (version, patch_id, type) VALUES ($version, $patch_id, $type)";
-            cmd.Parameters.AddWithValue("$version", version);
-            cmd.Parameters.AddWithValue("$patch_id", patchId);
-            cmd.Parameters.AddWithValue("$type", type);
-            cmd.ExecuteNonQuery();
-        }
+        patches.Flush();
+        patchDefs.Flush();
+        patchTypes.Flush();
     }
 
     private static void UpsertCacheFile(SqliteConnection conn, SqliteTransaction tx, string version, FileFingerprint file)
@@ -1433,52 +1186,11 @@ public sealed class DefCacheStore
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 
-    private static void RebuildFtsCore(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<KeyValuePair<string, DefRecord>> effectiveDefs)
-    {
-        DeleteFtsVersionRows(conn, tx, version);
-        if (!FtsTableExists(conn, tx)) return;
-
-        using var cmd = conn.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "INSERT INTO defs_fts (version, def_name, label) VALUES ($version, $def_name, $label)";
-        cmd.Parameters.AddWithValue("$version", version);
-        cmd.Parameters.AddWithValue("$def_name", string.Empty);
-        cmd.Parameters.AddWithValue("$label", DBNull.Value);
-        cmd.Prepare();
-
-        // own_description FTS（搜索加速）：与 defs_fts 同批填充。
-        SqliteCommand? descCmd = null;
-        if (FtsDescTableExists(conn, tx))
-        {
-            descCmd = conn.CreateCommand();
-            descCmd.Transaction = tx;
-            descCmd.CommandText = "INSERT INTO defs_fts_desc (version, def_name, description) VALUES ($version, $def_name, $description)";
-            descCmd.Parameters.AddWithValue("$version", version);
-            descCmd.Parameters.AddWithValue("$def_name", string.Empty);
-            descCmd.Parameters.AddWithValue("$description", DBNull.Value);
-            descCmd.Prepare();
-        }
-
-        foreach (var (defName, def) in effectiveDefs)
-        {
-            cmd.Parameters["$def_name"].Value = defName;
-            cmd.Parameters["$label"].Value = (object?)def.Label ?? DBNull.Value;
-            cmd.ExecuteNonQuery();
-            if (descCmd != null)
-            {
-                descCmd.Parameters["$def_name"].Value = defName;
-                descCmd.Parameters["$description"].Value = (object?)def.OwnDescription ?? DBNull.Value;
-                descCmd.ExecuteNonQuery();
-            }
-        }
-        descCmd?.Dispose();
-    }
-
     // ------------------------------------------------------------------
     // 内部：本地化行写入 / 生效重算
     // ------------------------------------------------------------------
 
-    /// <summary>重写 languages + language_dirs（语言目录集合变化 / 全量构建）。</summary>
+    /// <summary>重写 languages + language_dirs（语言目录集合变化 / 全量构建）。language_dirs 批量写入。</summary>
     private static void RewriteLanguages(SqliteConnection conn, SqliteTransaction tx, string version, IReadOnlyList<LanguageRecord> languages)
     {
         using (var del = conn.CreateCommand())
@@ -1496,6 +1208,8 @@ public sealed class DefCacheStore
             del.ExecuteNonQuery();
         }
 
+        var dirs = new BatchWriter(conn, tx,
+            "INSERT INTO language_dirs (version, folder_name, pack_id, load_folder, dir_path, folder_idx, dir_seq) VALUES ", 7);
         foreach (var lang in languages)
         {
             using var ins = conn.CreateCommand();
@@ -1511,26 +1225,12 @@ public sealed class DefCacheStore
             ins.ExecuteNonQuery();
 
             foreach (var dir in lang.Dirs)
-            {
-                using var dirCmd = conn.CreateCommand();
-                dirCmd.Transaction = tx;
-                dirCmd.CommandText = """
-                    INSERT INTO language_dirs (version, folder_name, pack_id, load_folder, dir_path, folder_idx, dir_seq)
-                    VALUES ($version, $folder_name, $pack_id, $load_folder, $dir_path, $folder_idx, $dir_seq)
-                    """;
-                dirCmd.Parameters.AddWithValue("$version", version);
-                dirCmd.Parameters.AddWithValue("$folder_name", lang.FolderName);
-                dirCmd.Parameters.AddWithValue("$pack_id", dir.Pack.PackageId);
-                dirCmd.Parameters.AddWithValue("$load_folder", dir.LoadFolder);
-                dirCmd.Parameters.AddWithValue("$dir_path", dir.Path);
-                dirCmd.Parameters.AddWithValue("$folder_idx", dir.FolderIdx);
-                dirCmd.Parameters.AddWithValue("$dir_seq", dir.DirSeq);
-                dirCmd.ExecuteNonQuery();
-            }
+                dirs.Add(version, lang.FolderName, dir.Pack.PackageId, dir.LoadFolder, dir.Path, dir.FolderIdx, dir.DirSeq);
         }
+        dirs.Flush();
     }
 
-    /// <summary>批量插入 Keyed 贡献行（keyed_raw）。</summary>
+    /// <summary>批量插入 Keyed 贡献行（keyed_raw；预编译单行循环，数据量大）。</summary>
     private static void InsertKeyedRaw(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<KeyedContribution> contributions)
     {
         using var cmd = conn.CreateCommand();
@@ -1560,7 +1260,7 @@ public sealed class DefCacheStore
         }
     }
 
-    /// <summary>批量插入 DefInjected 贡献行（def_injected_raw）。</summary>
+    /// <summary>批量插入 DefInjected 贡献行（def_injected_raw；预编译单行循环，数据量大）。</summary>
     private static void InsertDefInjectedRaw(SqliteConnection conn, SqliteTransaction tx, string version, IEnumerable<DefInjectedContribution> contributions)
     {
         using var cmd = conn.CreateCommand();
@@ -1756,11 +1456,59 @@ public sealed class DefCacheStore
             stats.DefInjectedCount
         }, JsonOpts);
 
-    private static bool SqliteVersionAtLeast(string version, int major, int minor)
+    /// <summary>
+    /// 批量 INSERT 写入器：多行 VALUES 攒批后一次执行（可选 ON CONFLICT / OR REPLACE 语义）。
+    /// 每行参数数不同，批大小按 SQLITE_MAX_VARIABLE_NUMBER 保守上限自动折算；替换「每行新建
+    /// Command + 参数」的写法，消除全量写入的命令创建与往返开销。
+    /// </summary>
+    private sealed class BatchWriter
     {
-        var parts = version.Split('.');
-        if (parts.Length < 2) return false;
-        if (!int.TryParse(parts[0], out var mj) || !int.TryParse(parts[1], out var mn)) return false;
-        return mj > major || (mj == major && mn >= minor);
+        private const int MaxParamsPerBatch = 900; // 保守低于常见 999 变量数上限
+
+        private readonly SqliteConnection _conn;
+        private readonly SqliteTransaction _tx;
+        private readonly string _sqlPrefix;
+        private readonly string _sqlSuffix;
+        private readonly int _paramsPerRow;
+        private readonly int _maxRows;
+        private readonly List<string> _rows = new();
+        private readonly List<SqliteParameter> _params = new();
+
+        public BatchWriter(SqliteConnection conn, SqliteTransaction tx, string sqlPrefix, int paramsPerRow, string sqlSuffix = "")
+        {
+            _conn = conn;
+            _tx = tx;
+            _sqlPrefix = sqlPrefix;
+            _sqlSuffix = sqlSuffix;
+            _paramsPerRow = paramsPerRow;
+            _maxRows = Math.Max(1, MaxParamsPerBatch / paramsPerRow);
+        }
+
+        /// <summary>追加一行（值个数必须等于建表时的每行参数数）；攒够一批即执行。</summary>
+        public void Add(params object?[] values)
+        {
+            var placeholders = new string[values.Length];
+            for (int i = 0; i < values.Length; i++)
+            {
+                var name = $"$p{_params.Count}";
+                _params.Add(new SqliteParameter(name, values[i] ?? DBNull.Value));
+                placeholders[i] = name;
+            }
+            _rows.Add("(" + string.Join(", ", placeholders) + ")");
+            if (_rows.Count >= _maxRows) Flush();
+        }
+
+        /// <summary>执行剩余批次（调用方必须在事务提交前调用一次以落库）。</summary>
+        public void Flush()
+        {
+            if (_rows.Count == 0) return;
+            using var cmd = _conn.CreateCommand();
+            cmd.Transaction = _tx;
+            cmd.CommandText = _sqlPrefix + string.Join(", ", _rows) + _sqlSuffix;
+            cmd.Parameters.AddRange(_params.ToArray());
+            cmd.ExecuteNonQuery();
+            _rows.Clear();
+            _params.Clear();
+        }
     }
 }

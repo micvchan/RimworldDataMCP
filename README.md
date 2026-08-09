@@ -3,7 +3,7 @@
 RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
 
 1. **游戏与 mod 定位**：自动定位 Rimworld 主目录与 Steam 创意工坊目录，扫描本地 `Mods` 目录与创意工坊中的所有 mod（解析 `About/About.xml` 的包名、读取激活状态、识别重复包名），并给出 mod 在指定游戏版本下实际会加载的程序集路径，供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
-2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新与 FTS5 搜索加速。
+2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
 典型工作流：`get_game_info` / `get_user_data_dir` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `find_keyed_translation` 检索 Def 与翻译数据。
@@ -319,7 +319,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `search_defs`
 
-按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。非正则模式候选获取走 SQLite 索引与 FTS5 加速，正则模式回退内存线性扫描。
+按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。
 
 可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
 
@@ -411,7 +411,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 - **构建范围**：游戏数据（`Data/Core` 与 DLC）+ 已激活的本地/创意工坊 mod（`includeInactive=true` 追加未激活 mod 到加载顺序队尾）的全部 `Defs` 与 `Patches` XML，以及各内容包 `Languages` 目录（DefInjected 与 Keyed）。
 - **缓存与增量更新**：持久化到 `defdb.db`。XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新（`updateMode="incremental"`，报告 `changedFiles`/`addedFiles`/`removedFiles`）；文件无变化直接加载缓存（`cache-hit`）；`forceRefresh=true` 才全量重建。
-- **搜索加速**：非正则 defName/label 走 SQLite 索引与 FTS5（trigram）全文索引，正则模式回退内存线性扫描。
+- **搜索**：统一内存线性扫描（初始化优先：不建 SQLite/FTS 搜索索引，搜索频率低，不值得为写入付出索引开销）。
 
 ### XML 继承
 
@@ -435,4 +435,4 @@ dotnet build RimworldDataServer.slnx -c Release
 dotnet test RimworldDataServer.slnx -c Release
 ```
 
-测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、FTS5 加速、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed 搜索、翻译注入）。
+测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed 搜索、翻译注入）。

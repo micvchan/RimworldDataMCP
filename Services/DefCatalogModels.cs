@@ -373,7 +373,7 @@ public sealed class BuildTimings
     /// <summary>SQLite 缓存读取（指纹 / 行）。</summary>
     public long CacheReadMs;
 
-    /// <summary>SQLite 缓存写入（全量 / 增量 / 重建 FTS 与补丁索引）。</summary>
+    /// <summary>SQLite 缓存写入（全量 / 增量 / 重建补丁索引）。</summary>
     public long CacheWriteMs;
 
     /// <summary>缓存指纹 diff（changed/added/removed 文件判定）。</summary>

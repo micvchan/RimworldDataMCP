@@ -14,7 +14,7 @@
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
    用本机真实的 Rimworld 安装（游戏数据 Data/ + 本地 Mods/ + 创意工坊 + 真实
    ModsConfig.xml 激活顺序）启动 RimworldDataServer，验证全部工具在真实数据下返回合理
-   结果，并检测初始化（forceRefresh vs cache-hit）、查询、搜索加速与 XPath 查询性能。
+   结果，并检测初始化（forceRefresh vs cache-hit）、查询、搜索与 XPath 查询性能。
    SQLite 缓存写入临时目录（--def-db-cache-dir），可用 --keep-cache 保留以便复跑。
    未激活 mod 测试默认关闭（--test-inactive）：本机常见大量订阅未启用的创意工坊 mod，
    含未激活内容的全量构建与模式切换可能耗时数十秒，仅在显式开启时执行。
@@ -743,14 +743,14 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     print(f"[ok] get_def_patches(defName={KNOWN_DEF}) total={p['total']} "
           f"defName级={p['defNameLevelCount']} type级={p['typeLevelCount']} 耗时={ms:.0f}ms")
 
-    # --- search_defs：非正则（SQLite 索引 + FTS5 加速路径）---
-    (s, ms_sql) = measure('search_defs(query="knife") 非正则/SQLite', perf,
+    # --- search_defs：非正则（统一内存线性扫描路径）---
+    (s, ms_sql) = measure('search_defs(query="knife") 非正则/内存', perf,
                           lambda: ok(call_tool(client, "search_defs", {"query": "knife"}), "search_defs"))
     check(s["totalMatches"] >= 1, f"搜索 knife 应至少 1 个匹配，实际: {s['totalMatches']}")
     check(any(r["defName"] == KNOWN_DEF for r in s["results"]), f"结果应含 {KNOWN_DEF}")
     print(f"[ok] search_defs(query=knife) totalMatches={s['totalMatches']} 耗时={ms_sql:.0f}ms")
 
-    # --- search_defs：正则（内存扫描回退路径，用于性能对比）---
+    # --- search_defs：正则（内存路径，与普通文本模式对比）---
     (s2, ms_re) = measure('search_defs(query="^Melee", regex=true) 正则/内存', perf,
                           lambda: ok(call_tool(client, "search_defs",
                                                {"query": "^Melee", "regex": True}), "search_defs(regex)"))
@@ -895,10 +895,10 @@ def print_perf(perf: list[tuple[str, float]]) -> None:
         print(f"  -> 缓存命中加速比: {full / hit:.1f}x（full {full:.0f}ms → cache-hit {hit:.0f}ms）")
     if full and all_w:
         print(f"  -> 含未激活构建增量: +{all_w - full:.0f}ms（{all_w:.0f}ms vs 仅激活 {full:.0f}ms）")
-    sql = by.get('search_defs(query="knife") 非正则/SQLite')
+    sql = by.get('search_defs(query="knife") 非正则/内存')
     re_ = by.get('search_defs(query="^Melee", regex=true) 正则/内存')
     if sql and re_:
-        print(f"  -> 搜索对比（不同查询，仅供参考）: SQLite/FTS5 {sql:.0f}ms vs 正则/内存 {re_:.0f}ms")
+        print(f"  -> 搜索对比（不同查询，仅供参考）: 普通文本 {sql:.0f}ms vs 正则 {re_:.0f}ms")
     print("=" * 40)
 
 

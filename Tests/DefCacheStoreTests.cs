@@ -377,24 +377,6 @@ public class DefCacheStoreTests : IDisposable
     }
 
     // ------------------------------------------------------------------
-    // FTS 能力标志
-    // ------------------------------------------------------------------
-
-    [Fact]
-    public void Fts_CapabilityFlag_ReportedAfterBuild()
-    {
-        using var env = new TestEnv();
-        WriteStandardLayout(env.Temp, env.GameDir);
-
-        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
-        service.Initialize();
-
-        // Microsoft.Data.Sqlite 捆绑的 SQLite 含 FTS5，建表成功后 FtsAvailable=true。
-        // trigram 由捆绑 SQLite 版本决定（≥3.34），此处不强制。
-        Assert.True(env.Store.FtsAvailable);
-    }
-
-    // ------------------------------------------------------------------
     // DefCacheStore 低层 API（指纹读取 / 删除）
     // ------------------------------------------------------------------
 
