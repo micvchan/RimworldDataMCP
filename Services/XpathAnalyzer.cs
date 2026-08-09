@@ -44,6 +44,10 @@ public sealed record XpathMatchResult
     /// <summary>命中 defName 集合（忽略大小写去重）。</summary>
     public required HashSet<string> DefNames { get; init; }
 
+    /// <summary>命中 (类型, defName) 配对集合（忽略大小写去重）。
+    /// 跨类型同名 Def 各自成对，供按类型精确解析有效 Def。</summary>
+    public required HashSet<DefTypeNameKey> MatchedDefs { get; init; }
+
     /// <summary>命中模板 Name 集合（忽略大小写去重）。</summary>
     public required HashSet<string> TemplateNames { get; init; }
 
@@ -225,6 +229,7 @@ public sealed class XpathAnalyzer
         if (fast != null) return fast;
 
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance);
         var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -250,7 +255,11 @@ public sealed class XpathAnalyzer
                 if (iterator.Current?.UnderlyingObject is not XmlNode node) continue;
                 var info = ResolveTopLevelInfo(node);
                 if (info == null) continue;
-                if (info.Value.DefName != null) defNames.Add(info.Value.DefName);
+                if (info.Value.DefName != null)
+                {
+                    defNames.Add(info.Value.DefName);
+                    matchedDefs.Add(new DefTypeNameKey(info.Value.Type, info.Value.DefName));
+                }
                 if (info.Value.Name != null) templateNames.Add(info.Value.Name);
                 types.Add(info.Value.Type);
             }
@@ -265,6 +274,7 @@ public sealed class XpathAnalyzer
             IsValid = true,
             MatchedNodeCount = count,
             DefNames = defNames,
+            MatchedDefs = matchedDefs,
             TemplateNames = templateNames,
             Types = types,
             HasDefNamePredicate = hasPredicate
@@ -277,6 +287,7 @@ public sealed class XpathAnalyzer
             IsValid = false,
             MatchedNodeCount = 0,
             DefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            MatchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance),
             TemplateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             Types = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             HasDefNamePredicate = hasPredicate
@@ -289,6 +300,7 @@ public sealed class XpathAnalyzer
             IsValid = true,
             MatchedNodeCount = 0,
             DefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            MatchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance),
             TemplateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             Types = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             HasDefNamePredicate = hasPredicate
@@ -343,6 +355,7 @@ public sealed class XpathAnalyzer
         }
 
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance);
         var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = 0;
@@ -362,7 +375,11 @@ public sealed class XpathAnalyzer
                     count++;
                     if (_nodeInfo.TryGetValue(node, out var info))
                     {
-                        if (info.DefName != null) defNames.Add(info.DefName);
+                        if (info.DefName != null)
+                        {
+                            defNames.Add(info.DefName);
+                            matchedDefs.Add(new DefTypeNameKey(info.Type, info.DefName));
+                        }
                         if (info.Name != null) templateNames.Add(info.Name);
                         types.Add(info.Type);
                     }
@@ -377,7 +394,11 @@ public sealed class XpathAnalyzer
                         if (sit.Current?.UnderlyingObject is not XmlNode n) continue;
                         var sinfo = ResolveTopLevelInfo(n);
                         if (sinfo == null) continue;
-                        if (sinfo.Value.DefName != null) defNames.Add(sinfo.Value.DefName);
+                        if (sinfo.Value.DefName != null)
+                        {
+                            defNames.Add(sinfo.Value.DefName);
+                            matchedDefs.Add(new DefTypeNameKey(sinfo.Value.Type, sinfo.Value.DefName));
+                        }
                         if (sinfo.Value.Name != null) templateNames.Add(sinfo.Value.Name);
                         types.Add(sinfo.Value.Type);
                     }
@@ -395,6 +416,7 @@ public sealed class XpathAnalyzer
             IsValid = true,
             MatchedNodeCount = count,
             DefNames = defNames,
+            MatchedDefs = matchedDefs,
             TemplateNames = templateNames,
             Types = types,
             HasDefNamePredicate = hasPredicate
@@ -431,6 +453,7 @@ public sealed class XpathAnalyzer
         }
 
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance);
         var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = 0;
@@ -444,7 +467,11 @@ public sealed class XpathAnalyzer
                     count++;
                     if (_nodeInfo.TryGetValue(node, out var info))
                     {
-                        if (info.DefName != null) defNames.Add(info.DefName);
+                        if (info.DefName != null)
+                        {
+                            defNames.Add(info.DefName);
+                            matchedDefs.Add(new DefTypeNameKey(info.Type, info.DefName));
+                        }
                         if (info.Name != null) templateNames.Add(info.Name);
                         types.Add(info.Type);
                     }
@@ -461,7 +488,11 @@ public sealed class XpathAnalyzer
                         if (it.Current?.UnderlyingObject is not XmlNode n) continue;
                         var info = ResolveTopLevelInfo(n);
                         if (info == null) continue;
-                        if (info.Value.DefName != null) defNames.Add(info.Value.DefName);
+                        if (info.Value.DefName != null)
+                        {
+                            defNames.Add(info.Value.DefName);
+                            matchedDefs.Add(new DefTypeNameKey(info.Value.Type, info.Value.DefName));
+                        }
                         if (info.Value.Name != null) templateNames.Add(info.Value.Name);
                         types.Add(info.Value.Type);
                     }
@@ -479,6 +510,7 @@ public sealed class XpathAnalyzer
             IsValid = true,
             MatchedNodeCount = count,
             DefNames = defNames,
+            MatchedDefs = matchedDefs,
             TemplateNames = templateNames,
             Types = types,
             HasDefNamePredicate = hasPredicate

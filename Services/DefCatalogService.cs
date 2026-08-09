@@ -344,19 +344,57 @@ public sealed class DefCatalogService
         }
     }
 
-    /// <summary>按 defName（忽略大小写）取有效 Def；未找到抛 def_not_found。</summary>
-    public DefRecord GetDefByDefName(string defName, string? version = null, bool includeInactive = false)
+    /// <summary>按 defName（忽略大小写）取有效 Def；未找到抛 def_not_found。
+    /// 不同类型 Def 可重名（defName 仅在同一类型内唯一），type 非空时按 (type, defName) 精确解析；
+    /// type 为空且同名 Def 横跨多个类型时抛 def_ambiguous 提示指定 type。</summary>
+    public DefRecord GetDefByDefName(string defName, string? version = null, bool includeInactive = false, string? type = null)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
 
         var db = GetDatabase(version, includeInactive);
-        if (db.EffectiveDefs.TryGetValue(defName, out var def)) return def;
+        var trimmed = defName.Trim();
 
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            var key = new DefTypeNameKey(type.Trim(), trimmed);
+            if (db.EffectiveDefs.TryGetValue(key, out var def)) return def;
+            var otherTypes = db.EffectiveDefs
+                .Where(kv => string.Equals(kv.Key.DefName, trimmed, StringComparison.OrdinalIgnoreCase))
+                .Select(kv => kv.Value.Type)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (otherTypes.Count > 0)
+            {
+                throw new ToolErrorException(
+                    "def_not_found",
+                    $"未找到 Def: '{trimmed}'（存在但类型为 {string.Join("、", otherTypes)}，与指定类型 '{type.Trim()}' 不匹配）。可先用 search_defs 搜索。",
+                    hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+            }
+            throw new ToolErrorException(
+                "def_not_found",
+                $"未找到 Def: '{trimmed}'（类型 '{type.Trim()}'）。可先用 search_defs 搜索。",
+                hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+        }
+
+        var matches = db.EffectiveDefs
+            .Where(kv => string.Equals(kv.Key.DefName, trimmed, StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Value)
+            .ToList();
+        if (matches.Count == 0)
+        {
+            throw new ToolErrorException(
+                "def_not_found",
+                $"未找到 Def: '{trimmed}'。可先用 search_defs 搜索。",
+                hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+        }
+        if (matches.Count == 1) return matches[0];
+
+        var types = matches.Select(d => d.Type).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t, StringComparer.OrdinalIgnoreCase);
         throw new ToolErrorException(
-            "def_not_found",
-            $"未找到 Def: '{defName}'。可先用 search_defs 搜索。",
-            hints: new[] { new ToolErrorHint("search_defs", new { query = defName }, "按名称搜索 Def") });
+            "def_ambiguous",
+            $"defName '{trimmed}' 在多个 Def 类型中均存在（{string.Join("、", types)}）：RimWorld 中不同类型 Def 可重名，请传入 type 参数精确指定要查询的类型。",
+            hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索以确认各类型的 Def") });
     }
 
     /// <summary>按模板 Name（忽略大小写）返回全部同名模板；未找到抛 name_not_found。</summary>
@@ -392,20 +430,15 @@ public sealed class DefCatalogService
     /// <summary>
     /// 按 defName 返回可能影响该 Def 的补丁：defName 级（xpath defName 谓词）在前，
     /// type 级（xpath 指向 Def 类型）在后，始终返回。
+    /// type 可选：跨类型同名的 defName 需要它精确解析目标 Def（决定 type 级补丁范围）。
     /// </summary>
-    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0, bool includeInactive = false)
+    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0, bool includeInactive = false, string? type = null)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
 
+        var def = GetDefByDefName(defName, version, includeInactive, type);
         var db = GetDatabase(version, includeInactive);
-        if (!db.EffectiveDefs.TryGetValue(defName, out var def))
-        {
-            throw new ToolErrorException(
-                "def_not_found",
-                $"未找到 Def: '{defName}'。可先用 search_defs 搜索。",
-                hints: new[] { new ToolErrorHint("search_defs", new { query = defName }, "按名称搜索 Def") });
-        }
 
         var defNameLevel = db.PatchesByDefName.TryGetValue(defName, out var dn)
             ? (IReadOnlyList<PatchRecord>)dn
@@ -473,9 +506,10 @@ public sealed class DefCatalogService
         }
 
         var defs = new List<DefRecord>();
-        foreach (var defName in result.DefNames)
+        foreach (var (defType, defName) in result.MatchedDefs)
         {
-            if (!db.EffectiveDefs.TryGetValue(defName, out var def)) continue;
+            // 按 (类型, defName) 精确解析有效 Def：跨类型同名 Def 各归其类型，不再漂移。
+            if (!db.EffectiveDefs.TryGetValue(new DefTypeNameKey(defType, defName), out var def)) continue;
             if (modPack != null && !IsSamePack(def.Pack, modPack)) continue;
             defs.Add(def);
         }
@@ -534,12 +568,13 @@ public sealed class DefCatalogService
         }
 
         var nodes = new List<RawDefNode>();
-        // defName 命中 → 全部同 defName 的原始 Def 记录（全来源）。
-        foreach (var defName in result.DefNames)
+        // (类型, defName) 命中 → 该类型下全部同 defName 的原始 Def 记录（全来源）。
+        foreach (var (defType, defName) in result.MatchedDefs)
         {
             if (!db.DefsByDefName.TryGetValue(defName, out var list)) continue;
             foreach (var def in list)
             {
+                if (!string.Equals(def.Type, defType, StringComparison.OrdinalIgnoreCase)) continue;
                 if (modPack != null && !IsSamePack(def.Pack, modPack)) continue;
                 nodes.Add(ToRaw(def));
             }
@@ -940,7 +975,7 @@ public sealed class DefCatalogService
                     $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
                     hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
             }
-            filtered = defNames.Where(n => db.EffectiveDefs.TryGetValue(n, out var d) && IsSamePack(d.Pack, pack));
+            filtered = defNames.Where(n => db.EffectiveDefs.TryGetValue(new DefTypeNameKey(type, n), out var d) && IsSamePack(d.Pack, pack));
         }
 
         var list = filtered.ToList();
@@ -968,7 +1003,7 @@ public sealed class DefCatalogService
             }
             // 仅保留存在该来源有效 Def 的类型。
             types = types.Where(t => db.DefNamesByType[t].Any(n =>
-                db.EffectiveDefs.TryGetValue(n, out var d) && IsSamePack(d.Pack, pack)));
+                db.EffectiveDefs.TryGetValue(new DefTypeNameKey(t, n), out var d) && IsSamePack(d.Pack, pack)));
         }
 
         var list = types.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
@@ -2073,9 +2108,11 @@ public sealed class DefCatalogService
                 .ToList();
         }
 
-        var effectiveDefs = new Dictionary<string, DefRecord>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (defName, list) in defsByDefName)
-            effectiveDefs[defName] = list[list.Count - 1];
+        // 有效 Def：同一 (类型, defName) 内 loadOrder 最大者生效；跨类型同名各自独立（RimWorld 语义）。
+        var effectiveDefs = new Dictionary<DefTypeNameKey, DefRecord>(DefTypeNameKeyComparer.Instance);
+        foreach (var list in defsByDefName.Values)
+            foreach (var def in list)
+                effectiveDefs[new DefTypeNameKey(def.Type, def.DefName)] = def;
 
         var templatesByName = new Dictionary<string, List<TemplateRecord>>(StringComparer.OrdinalIgnoreCase);
         foreach (var template in templates)

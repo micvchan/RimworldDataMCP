@@ -24,18 +24,11 @@ public static class GetDefDataTool
             var catalog = ServiceLocator.GetRequiredService<DefCatalogService>();
             var typeFilter = string.IsNullOrWhiteSpace(type) ? null : type.Trim();
 
-            var def = catalog.GetDefByDefName(defName.Trim(), version, includeInactive);
-            if (typeFilter != null
-                && !string.Equals(def.Type, typeFilter, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ToolErrorException(
-                    "def_not_found",
-                    $"未找到 Def: '{defName}'（存在但类型为 {def.Type}，与指定类型 '{typeFilter}' 不匹配）。可先用 search_defs 搜索。",
-                    hints: new[] { new ToolErrorHint("search_defs", new { query = defName.Trim() }, "按名称搜索 Def") });
-            }
+            // 类型感知解析：跨类型同名 defName 必须经 type 精确指定；未指定且歧义时抛 def_ambiguous。
+            var def = catalog.GetDefByDefName(defName.Trim(), version, includeInactive, typeFilter);
 
             var db = catalog.GetDatabase(version, includeInactive);
-            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, version, includeInactive: includeInactive);
+            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, version, includeInactive: includeInactive, type: def.Type);
 
             var allSources = db.DefsByDefName.TryGetValue(def.DefName, out var sources)
                 ? sources

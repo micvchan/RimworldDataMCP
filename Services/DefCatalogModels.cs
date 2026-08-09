@@ -255,6 +255,26 @@ public sealed record DefFingerprint
     public required List<FileFingerprint> Files { get; init; }
 }
 
+/// <summary>(Def 类型, defName) 复合键：RimWorld 中 defName 仅在同一 Def 类型内唯一，
+/// 不同类型 Def 可重名（如 BiomeDef 与 FeatureDef 同为 TemperateForest），
+/// 故「有效 Def」（同类型内最后加载者）必须按复合键区分。</summary>
+public readonly record struct DefTypeNameKey(string Type, string DefName);
+
+/// <summary>DefTypeNameKey 的大小写不敏感比较器（类型与 defName 均忽略大小写）。</summary>
+public sealed class DefTypeNameKeyComparer : IEqualityComparer<DefTypeNameKey>
+{
+    public static readonly DefTypeNameKeyComparer Instance = new();
+
+    public bool Equals(DefTypeNameKey x, DefTypeNameKey y)
+        => string.Equals(x.Type, y.Type, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(x.DefName, y.DefName, StringComparison.OrdinalIgnoreCase);
+
+    public int GetHashCode(DefTypeNameKey obj)
+        => HashCode.Combine(
+            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Type),
+            StringComparer.OrdinalIgnoreCase.GetHashCode(obj.DefName));
+}
+
 /// <summary>完整数据库（内存模型 + 索引）。</summary>
 public sealed class DefDatabase
 {
@@ -273,8 +293,9 @@ public sealed class DefDatabase
     /// <summary>忽略大小写，按 (loadOrder, File, 注册序) 升序。</summary>
     public required Dictionary<string, List<DefRecord>> DefsByDefName { get; init; }
 
-    /// <summary>忽略大小写 → 该 defName 最后一个（loadOrder 最大者）。</summary>
-    public required Dictionary<string, DefRecord> EffectiveDefs { get; init; }
+    /// <summary>(类型, defName)（均忽略大小写）→ 同类型内最后一个（loadOrder 最大者）。
+    /// 跨类型同名 Def 各自独立生效。</summary>
+    public required Dictionary<DefTypeNameKey, DefRecord> EffectiveDefs { get; init; }
 
     /// <summary>忽略大小写，按 loadOrder 升序。</summary>
     public required Dictionary<string, List<TemplateRecord>> TemplatesByName { get; init; }

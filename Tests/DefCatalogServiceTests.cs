@@ -96,8 +96,8 @@ public class DefCatalogServiceTests : IDisposable
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.ModA"); // Core=0, ModA=1
 
         var db = service.GetDatabase();
-        // 忽略大小写查找；loadOrder 大者（ModA）生效。
-        var def = db.EffectiveDefs["WEAPON_KNIFE"];
+        // 忽略大小写查找；(类型, defName) 复合键，loadOrder 大者（ModA）生效。
+        var def = db.EffectiveDefs[new DefTypeNameKey("ThingDef", "WEAPON_KNIFE")];
         Assert.Equal("Author.ModA", def.Pack.PackageId);
         Assert.Equal("Mod Knife", def.Label);
         Assert.Equal(1, db.Stats.DefCount); // 同一 defName 多来源合并为 1 个有效 Def
@@ -109,6 +109,65 @@ public class DefCatalogServiceTests : IDisposable
 
         // 查询 API 大小写不敏感。
         Assert.Same(def, service.GetDefByDefName("weapon_knife"));
+    }
+
+    [Fact]
+    public void EffectiveDefs_CrossTypeSameDefName_Independent()
+    {
+        // RimWorld 语义：defName 仅在同一 Def 类型内唯一，不同类型可重名（如 BiomeDef/FeatureDef 同为 TemperateForest）。
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Biomes.xml",
+            """<Defs><BiomeDef><defName>SharedName</defName><label>shared biome</label></BiomeDef></Defs>""");
+        WriteXml(_temp, core, "Defs/Features.xml",
+            """<Defs><FeatureDef><defName>SharedName</defName><label>shared feature</label></FeatureDef></Defs>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
+
+        var db = service.GetDatabase();
+        // 两个类型的同名 Def 各自独立生效。
+        Assert.True(db.EffectiveDefs.ContainsKey(new DefTypeNameKey("BiomeDef", "SharedName")));
+        Assert.True(db.EffectiveDefs.ContainsKey(new DefTypeNameKey("FeatureDef", "SharedName")));
+        Assert.Equal(2, db.Stats.DefCount); // 跨类型同名按 2 个有效 Def 计数
+        // 各自归入所属类型的 defName 列表。
+        Assert.Contains("SharedName", db.DefNamesByType["BiomeDef"]);
+        Assert.Contains("SharedName", db.DefNamesByType["FeatureDef"]);
+
+        // 未指定 type 时歧义 → def_ambiguous。
+        var ex = Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("SharedName"));
+        Assert.Equal("def_ambiguous", ex.Code);
+        // 指定 type 精确解析。
+        Assert.Equal("BiomeDef", service.GetDefByDefName("SharedName", type: "BiomeDef").Type);
+        Assert.Equal("FeatureDef", service.GetDefByDefName("SharedName", type: "FeatureDef").Type);
+        // 指定不存在的类型 → def_not_found（附实际类型提示）。
+        var ex2 = Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("SharedName", type: "HediffDef"));
+        Assert.Equal("def_not_found", ex2.Code);
+        Assert.Contains("BiomeDef", ex2.Message);
+    }
+
+    [Fact]
+    public void XPathQuery_CrossTypeSameDefName_ResolvesToMatchedType()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Biomes.xml",
+            """<Defs><BiomeDef><defName>SharedName</defName><label>shared biome</label></BiomeDef></Defs>""");
+        WriteXml(_temp, core, "Defs/Features.xml",
+            """<Defs><FeatureDef><defName>SharedName</defName><label>shared feature</label></FeatureDef></Defs>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
+
+        // xpath 命中哪个类型就返回该类型的有效 Def，不再跨类型漂移。
+        var biome = service.QueryDefsByXPath("""Defs/BiomeDef[defName="SharedName"]""");
+        Assert.Single(biome.Defs);
+        Assert.Equal("BiomeDef", biome.Defs[0].Type);
+
+        var feature = service.QueryDefsByXPath("""Defs/FeatureDef[defName="SharedName"]""");
+        Assert.Single(feature.Defs);
+        Assert.Equal("FeatureDef", feature.Defs[0].Type);
+
+        // 原始节点查询同样按命中类型过滤。
+        var nodes = service.QueryTemplatesByXPath("""Defs/BiomeDef[defName="SharedName"]""");
+        Assert.Single(nodes.Nodes);
+        Assert.Equal("BiomeDef", nodes.Nodes[0].Type);
     }
 
     [Fact]
@@ -141,7 +200,7 @@ public class DefCatalogServiceTests : IDisposable
 
         var db = service.GetDatabase();
         // 元素形式的 defName 应被识别（大小写不敏感查找）。
-        var def = db.EffectiveDefs["gun_knife"];
+        var def = db.EffectiveDefs[new DefTypeNameKey("ThingDef", "gun_knife")];
         Assert.Equal("Gun_Knife", def.DefName);
         Assert.Equal("BaseGun", def.ParentName);
         Assert.Equal("knife", def.Label);
@@ -639,16 +698,16 @@ public class DefCatalogServiceTests : IDisposable
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld");
 
         var db15 = service.GetDatabase("1.5");
-        Assert.True(db15.EffectiveDefs.ContainsKey("V15_Def"));
-        Assert.False(db15.EffectiveDefs.ContainsKey("V16_Def"));
+        Assert.True(db15.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "V15_Def")));
+        Assert.False(db15.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "V16_Def")));
 
         var db16 = service.GetDatabase("1.6");
-        Assert.True(db16.EffectiveDefs.ContainsKey("V16_Def"));
-        Assert.False(db16.EffectiveDefs.ContainsKey("V15_Def"));
+        Assert.True(db16.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "V16_Def")));
+        Assert.False(db16.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "V15_Def")));
 
         // 默认版本 = 游戏当前版本 1.5。
         var dbCurrent = service.GetDatabase();
-        Assert.True(dbCurrent.EffectiveDefs.ContainsKey("V15_Def"));
+        Assert.True(dbCurrent.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "V15_Def")));
         Assert.Equal("1.5", dbCurrent.Version);
     }
 
@@ -734,9 +793,9 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal(2, db.DefsByDefName["core_def"].Count);
         Assert.Equal(new[] { "ludeon.rimworld", "Author.A" }, db.DefsByDefName["CORE_DEF"].Select(d => d.Pack.PackageId).ToArray());
 
-        // EffectiveDefs：loadOrder 最大者（ModA 覆盖 Core）。
-        Assert.Equal("Author.A", db.EffectiveDefs["Core_Def"].Pack.PackageId);
-        Assert.Equal("Mod Core", db.EffectiveDefs["Core_Def"].Label);
+        // EffectiveDefs：(类型, defName) 复合键，loadOrder 最大者（ModA 覆盖 Core）。
+        Assert.Equal("Author.A", db.EffectiveDefs[new DefTypeNameKey("ThingDef", "Core_Def")].Pack.PackageId);
+        Assert.Equal("Mod Core", db.EffectiveDefs[new DefTypeNameKey("ThingDef", "Core_Def")].Label);
 
         // 同时是 Def 与模板的节点产生两条记录。
         Assert.Single(db.Defs, d => d.DefName == "Core_Def" && d.Name == "CoreTemplate");
@@ -823,7 +882,7 @@ public class DefCatalogServiceTests : IDisposable
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld"); // InactiveMod 未激活
 
         var db = service.GetDatabase();
-        Assert.False(db.EffectiveDefs.ContainsKey("Hidden_Def"));
+        Assert.False(db.EffectiveDefs.ContainsKey(new DefTypeNameKey("ThingDef", "Hidden_Def")));
         Assert.DoesNotContain(db.Fingerprint.Files, f => f.PackId == "Author.Inact");
     }
 
