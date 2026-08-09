@@ -26,7 +26,7 @@ public static class InitializeDefDatabaseTool
                 {
                     version = state.Version,
                     updateMode = state.UpdateMode,
-                    contentPackCounts = new
+                    loadedContentPackCounts = new
                     {
                         game = state.GamePackCount,
                         local = state.LocalPackCount,
@@ -48,7 +48,7 @@ public static class InitializeDefDatabaseTool
             {
                 version = state.Version,
                 updateMode = state.UpdateMode,
-                contentPackCounts = new
+                loadedContentPackCounts = new
                 {
                     game = state.GamePackCount,
                     local = state.LocalPackCount,

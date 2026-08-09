@@ -111,7 +111,7 @@ public class DefToolsTests : IDisposable
         Assert.Equal("1.5", data.GetProperty("version").GetString());
         Assert.Equal("full", data.GetProperty("updateMode").GetString());
 
-        var counts = data.GetProperty("contentPackCounts");
+        var counts = data.GetProperty("loadedContentPackCounts");
         Assert.Equal(1, counts.GetProperty("game").GetInt32());
         Assert.Equal(1, counts.GetProperty("local").GetInt32());
         Assert.Equal(0, counts.GetProperty("workshop").GetInt32());

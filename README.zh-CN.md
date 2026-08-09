@@ -246,7 +246,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `version` | string | 构建版本（如 `1.6`） |
 | `updateMode` | string | `cache-hit` / `incremental` / `full` |
-| `contentPackCounts` | object | 内容包数分项：`game`/`local`/`workshop`（int） |
+| `loadedContentPackCounts` | object | 内容包数分项：`game`/`local`/`workshop`（int） |
 | `defCount` | int | Def 数量 |
 | `templateCount` | int | 模板数量 |
 | `patchOperationCount` | int | 补丁操作数量 |

@@ -246,7 +246,7 @@ Returned fields (inside `data`, default `verbose=false`):
 |---|---|---|
 | `version` | string | Build version (e.g. `1.6`) |
 | `updateMode` | string | `cache-hit` / `incremental` / `full` |
-| `contentPackCounts` | object | Content pack counts breakdown: `game`/`local`/`workshop` (int) |
+| `loadedContentPackCounts` | object | Content pack counts breakdown: `game`/`local`/`workshop` (int) |
 | `defCount` | int | Number of Defs |
 | `templateCount` | int | Number of templates |
 | `patchOperationCount` | int | Number of patch operations |

@@ -777,7 +777,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                          "initialize_def_database(forceRefresh=true)"))
     check(data["updateMode"] == "full", f"forceRefresh 后应为 full，实际: {data['updateMode']}")
     check(data["defCount"] > 0, "真实数据 defCount 应大于 0")
-    check(data["contentPackCounts"]["game"] >= 1, "游戏内容包数应 >= 1")
+    check(data["loadedContentPackCounts"]["game"] >= 1, "游戏内容包数应 >= 1")
     check(data["typeCount"] > 0, "typeCount 应大于 0")
     check(str(data["cachePath"]).endswith("defdb.db"), "cachePath 应指向 defdb.db")
     print(f"[ok] initialize_def_database(forceRefresh=true) updateMode={data['updateMode']} "
@@ -897,7 +897,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         print(f"[ok] mod 拆分：激活 local={act_l} workshop={act_w}，未激活 local={inact_l} workshop={inact_w}")
         for tag, st, ms in (("仅激活", data, ms_full), ("含未激活", inc, ms_inc)):
             print(f"     {tag}: def={st['defCount']} tpl={st['templateCount']} patch={st['patchOperationCount']} "
-                  f"patchFile={st['patchFileCount']} type={st['typeCount']} packs={st['contentPackCounts']} "
+                  f"patchFile={st['patchFileCount']} type={st['typeCount']} packs={st['loadedContentPackCounts']} "
                   f"db={format_bytes(st.get('databaseSizeBytes'))} "
                   f"构建={ms:.0f}ms(服务端{st['buildDurationMs']}ms)")
         d_def = inc_count - data["defCount"]
