@@ -419,8 +419,8 @@ public sealed record XpathQueryResult
     /// <summary>过滤后总数（未截断）。</summary>
     public required int Total { get; init; }
 
-    /// <summary>xpath 原始匹配节点数（含非 def 节点）。</summary>
-    public required int MatchedNodeCount { get; init; }
+    /// <summary>xpath 命中的模板标识符数（去重，忽略大小写；纯模板节点仅计入此数，不进 Defs）。</summary>
+    public required int MatchedTemplateCount { get; init; }
 }
 
 /// <summary>search_defs 结果。</summary>
@@ -482,8 +482,8 @@ public sealed record TemplateXpathQueryResult
     /// <summary>过滤后总数（未截断）。</summary>
     public required int Total { get; init; }
 
-    /// <summary>xpath 原始匹配节点数（含非 def/模板节点）。</summary>
-    public required int MatchedNodeCount { get; init; }
+    /// <summary>xpath 命中的有效 Def 标识符数（去重，忽略大小写；有效 Def 节点计入此数并进入 Nodes）。</summary>
+    public required int MatchedDefCount { get; init; }
 }
 
 /// <summary>find_translation 的 Keyed（键值对）结果项。</summary>

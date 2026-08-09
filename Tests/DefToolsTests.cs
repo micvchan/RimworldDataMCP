@@ -615,13 +615,13 @@ public class DefToolsTests : IDisposable
     [Fact]
     public void SearchDefTemplates_XPathMode()
     {
-        // @Name 谓词命中模板节点：matchedNodeCount/count/totalMatches 均 1，无 matchScore 字段。
+        // @Name 谓词命中模板节点：matchedDefCount=0（无有效 Def）/count/totalMatches 均 1，无 matchScore 字段。
         var xpath = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath: true));
         using (xpath)
         {
             Assert.Equal("ok", xpath.RootElement.GetProperty("status").GetString());
             var data = xpath.RootElement.GetProperty("data");
-            Assert.Equal(1, data.GetProperty("matchedNodeCount").GetInt32());
+            Assert.Equal(0, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
             var r0 = data.GetProperty("results")[0];
@@ -641,12 +641,12 @@ public class DefToolsTests : IDisposable
             Assert.Equal("BaseMeleeWeapon", data.GetProperty("results")[0].GetProperty("name").GetString());
         }
 
-        // defName 谓词命中具体 Def（继承前原始节点）：Knife 仅 Core 一个来源 → count=1，结果含 defName 且无 matchScore。
+        // defName 谓词命中具体 Def（继承前原始节点）：Knife 仅 Core 一个来源 → count=1，matchedDefCount=1，结果含 defName 且无 matchScore。
         var byDefName = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[defName=\"Knife\"]", xpath: true));
         using (byDefName)
         {
             var data = byDefName.RootElement.GetProperty("data");
-            Assert.Equal(1, data.GetProperty("matchedNodeCount").GetInt32());
+            Assert.Equal(1, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             var r0 = data.GetProperty("results")[0];
             Assert.Equal("Knife", r0.GetProperty("defName").GetString());
@@ -656,12 +656,13 @@ public class DefToolsTests : IDisposable
             Assert.False(r0.TryGetProperty("matchScore", out _));
         }
 
-        // @ParentName 谓词命中继承该模板的子节点：3 个（MeleeWeapon_Knife Core/ModA + MeleeWeapon_Sword）。
+        // @ParentName 谓词命中继承该模板的子节点：3 个原始节点（MeleeWeapon_Knife Core/ModA + MeleeWeapon_Sword）。
+        // matchedDefCount 为去重后的有效 Def 标识符数（MeleeWeapon_Knife 两个来源合一 → 2）。
         var byParent = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]", xpath: true));
         using (byParent)
         {
             var data = byParent.RootElement.GetProperty("data");
-            Assert.Equal(3, data.GetProperty("matchedNodeCount").GetInt32());
+            Assert.Equal(2, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(3, data.GetProperty("count").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
             Assert.All(results, r => Assert.Equal("BaseMeleeWeapon", r.GetProperty("parentName").GetString()));

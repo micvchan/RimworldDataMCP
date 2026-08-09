@@ -406,7 +406,8 @@ public class DefCatalogServiceTests : IDisposable
         // 条件命中子集（多 Def）。
         var multi = service.QueryDefsByXPath("Defs/ThingDef[statBases/MoveSpeed > 5]");
         Assert.Equal(2, multi.Total);
-        Assert.Equal(2, multi.MatchedNodeCount);
+        // 命中的均为有效 Def（无 Name 属性）→ 模板计数为 0。
+        Assert.Equal(0, multi.MatchedTemplateCount);
         var multiNames = multi.Defs.Select(d => d.DefName).ToList();
         Assert.Contains("Weapon_Sword", multiNames);
         Assert.Contains("Weapon_Dagger", multiNames);

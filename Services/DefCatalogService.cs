@@ -436,6 +436,7 @@ public sealed class DefCatalogService
     /// 直接用 XPath 1.0 在统一 Defs 文档（游戏式 SelectNodes）上检索 Def，可命中单个或多个 Def。
     /// mod 非空时对命中结果后置过滤来源内容包（与 SearchDefs 的 mod 语义一致）。
     /// 无效 xpath 抛 invalid_xpath；未命中任何 Def 时返回空结果（Total=0）。
+    /// 命中中的纯模板节点不计入 Defs，仅通过 MatchedTemplateCount 提示（模板用 QueryTemplatesByXPath 查询）。
     /// </summary>
     public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
     {
@@ -487,7 +488,7 @@ public sealed class DefCatalogService
                 ? defs.Skip(clampedOffset).ToList()
                 : defs.Skip(clampedOffset).Take(clampedLimit).ToList(),
             Total = defs.Count,
-            MatchedNodeCount = result.MatchedNodeCount
+            MatchedTemplateCount = result.TemplateNames.Count
         };
     }
 
@@ -496,6 +497,7 @@ public sealed class DefCatalogService
     /// 可命中单个或多个（含 @Name/defName 谓词与基于任意 XML 元素的谓词，如 Defs/ThingDef[@Name="BaseMeleeWeapon"]、
     /// Defs/ThingDef[defName="Knife"]）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。
     /// mod 非空时对命中结果后置过滤来源。无效 xpath 抛 invalid_xpath；未命中任何节点时返回空结果（Total=0）。
+    /// 命中中的有效 Def 同样进入 Nodes（继承前原始 XML），并通过 MatchedDefCount 提示其数量。
     /// </summary>
     public TemplateXpathQueryResult QueryTemplatesByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
     {
@@ -568,7 +570,7 @@ public sealed class DefCatalogService
                 ? nodes.Skip(clampedOffset).ToList()
                 : nodes.Skip(clampedOffset).Take(clampedLimit).ToList(),
             Total = nodes.Count,
-            MatchedNodeCount = result.MatchedNodeCount
+            MatchedDefCount = result.DefNames.Count
         };
     }
 

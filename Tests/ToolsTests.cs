@@ -420,12 +420,12 @@ public class ToolsTests : IDisposable
         WriteDefsToModA(
             """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label><statBases><MoveSpeed>6</MoveSpeed></statBases></ThingDef><ThingDef><defName>Weapon_Sword</defName><label>Sword</label><statBases><MoveSpeed>9</MoveSpeed></statBases></ThingDef></Defs>""");
 
-        // 单 Def 命中。
+        // 单 Def 命中（无 Name 属性，非模板）→ 模板计数为 0。
         var json = SearchDefsTool.SearchDefs(query: """Defs/ThingDef[defName="Weapon_Knife"]""", xpath: true);
         using var doc = JsonDocument.Parse(json);
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
         var data = doc.RootElement.GetProperty("data");
-        Assert.Equal(1, data.GetProperty("matchedNodeCount").GetInt32());
+        Assert.Equal(0, data.GetProperty("matchedTemplateCount").GetInt32());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
         Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
         Assert.Equal("Weapon_Knife", data.GetProperty("results")[0].GetProperty("defName").GetString());

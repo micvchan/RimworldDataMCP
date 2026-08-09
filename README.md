@@ -343,7 +343,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按 `defName`/模板 `Name`/`ParentName` 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则匹配 defName/Name/ParentName），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。**不匹配 label**：模板不一定有 label，且翻译注入发生在模板继承之后，故 label 与语言无意义。搜索为内存实现。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按标识符（defName/Name）排序。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedDefCount`（xpath 命中的有效 Def 标识符数，去重；命中 Def 的继承前原始节点同样在 results 返回）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按标识符（defName/Name）排序。
 
 匹配度：defName/Name/ParentName 精确 100 > 前缀 80 > 包含 60。
 
@@ -353,7 +353,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
-| `matchedNodeCount` | int | `xpath=true` 时的 xpath 原始匹配节点数（文本/正则模式省略） |
+| `matchedDefCount` | int | `xpath=true` 时命中的有效 Def 标识符数（去重，忽略大小写；文本/正则模式省略） |
 | `results` | object[] | 匹配结果列表（见下） |
 
 `results` 元素字段：
@@ -427,7 +427,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedTemplateCount`（xpath 命中的模板标识符数，去重；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
 
 匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30 > description 精确 25 > description 前缀 20 > description 包含 15。
 
@@ -437,7 +437,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
-| `matchedNodeCount` | int | `xpath=true` 时的 xpath 原始匹配节点数（文本/正则模式省略） |
+| `matchedTemplateCount` | int | `xpath=true` 时命中的模板标识符数（去重，忽略大小写；文本/正则模式省略） |
 | `results` | object[] | 匹配结果列表（见下） |
 
 `results` 元素字段：

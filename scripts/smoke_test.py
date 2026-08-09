@@ -676,19 +676,19 @@ def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_p
     check(r1["results"] and r1["results"][0]["defName"] == KNOWN_DEF and r1["results"][0]["type"] == "ThingDef",
           "首条结果应为 ThingDef 类型")
     print(f"[ok] search_defs(query=Defs/ThingDef[defName=\"{KNOWN_DEF}\"]) total={r1['totalMatches']} "
-          f"matchedNodeCount={r1['matchedNodeCount']} 耗时={ms_first:.0f}ms（含首次统一文档构建）")
+          f"matchedTemplateCount={r1['matchedTemplateCount']} 耗时={ms_first:.0f}ms（含首次统一文档构建）")
 
     # 2) 类型级宽查询：Defs/ThingDef 扫描全部原始节点（含 Name-only 模板/同名覆盖）。
     (r2, ms_wide) = measure('search_defs(query="Defs/ThingDef") 类型级(warm)', perf,
                             lambda: ok(call_tool(client, "search_defs", {"query": "Defs/ThingDef", "xpath": True, "limit": 50}),
                                        "search_defs(xpath 类型级)"))
-    check(r2["matchedNodeCount"] >= 500, f"Defs/ThingDef 原始节点数应 >= 500，实际: {r2['matchedNodeCount']}")
     check(r2["totalMatches"] >= 100, f"Defs/ThingDef 有效 Def 数应 >= 100，实际: {r2['totalMatches']}")
-    check(r2["matchedNodeCount"] >= r2["totalMatches"],
-          "原始节点数应 >= 有效 Def 数（模板/覆盖只计原始节点）")
+    check(1 <= r2["matchedTemplateCount"] <= r2["totalMatches"],
+          f"类型级查询应命中模板数在 1..有效 Def 数之间（模板不计入 results），"
+          f"实际: 模板={r2['matchedTemplateCount']} total={r2['totalMatches']}")
     check(r2["count"] == 50 and len(r2["results"]) == 50, "limit=50 应返回 50 条")
     print(f"[ok] search_defs(query=Defs/ThingDef) total={r2['totalMatches']} "
-          f"matchedNodeCount={r2['matchedNodeCount']} 耗时={ms_wide:.0f}ms")
+          f"matchedTemplateCount={r2['matchedTemplateCount']} 耗时={ms_wide:.0f}ms")
 
     # 3) 条件谓词（数字比较）；匹配数取决于真实数据，仅断言非空。
     (r3, ms_cond) = measure('search_defs(query="Defs/ThingDef[statBases/MoveSpeed > 5]") 条件', perf,
@@ -697,7 +697,7 @@ def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_p
                                        "search_defs(xpath 条件)"))
     check(r3["totalMatches"] >= 1, f'statBases/MoveSpeed > 5 应至少 1 个匹配，实际: {r3["totalMatches"]}')
     print(f"[ok] search_defs(query=Defs/ThingDef[statBases/MoveSpeed > 5]) total={r3['totalMatches']} "
-          f"matchedNodeCount={r3['matchedNodeCount']} 耗时={ms_cond:.0f}ms")
+          f"matchedTemplateCount={r3['matchedTemplateCount']} 耗时={ms_cond:.0f}ms")
 
     # 4) 多 Def：or 谓词一次命中两个已知 defName（Core 真实数据）。
     (r4, ms_or) = measure('search_defs(query="[defName=Knife or defName=Club]") 多Def', perf,
@@ -708,7 +708,7 @@ def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_p
     check(r4["totalMatches"] >= 2 and {"MeleeWeapon_Knife", "MeleeWeapon_Club"} <= names4,
           f'or 谓词应同时命中 Knife/Club，实际 total={r4["totalMatches"]} names={names4}')
     print(f"[ok] search_defs(query=or 双 def) total={r4['totalMatches']} "
-          f"matchedNodeCount={r4['matchedNodeCount']} 耗时={ms_or:.0f}ms")
+          f"matchedTemplateCount={r4['matchedTemplateCount']} 耗时={ms_or:.0f}ms")
 
     # 5) contains 字符串谓词（真实 knife 描述含 "sharp"，XPath 字符串比较大小写敏感）。
     (r5, ms_cont) = measure("search_defs(query=[contains(description,'sharp')])", perf,
@@ -717,7 +717,7 @@ def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_p
                                        "search_defs(xpath contains)"))
     check(r5["totalMatches"] >= 1, f'contains(description,"sharp") 应至少 1 个，实际: {r5["totalMatches"]}')
     print(f"[ok] search_defs(query=contains(description,'sharp')) total={r5['totalMatches']} "
-          f"matchedNodeCount={r5['matchedNodeCount']} 耗时={ms_cont:.0f}ms")
+          f"matchedTemplateCount={r5['matchedTemplateCount']} 耗时={ms_cont:.0f}ms")
 
     # 6) mod 后置过滤：与 get_def_data 解析出的来源动态对齐（Knife 是否被 mod 覆盖均成立）。
     (r6, ms_mod) = measure('search_defs(query=[defName=Knife], mod=ludeon.rimworld)', perf,
