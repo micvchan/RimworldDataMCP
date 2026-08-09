@@ -352,6 +352,7 @@ public sealed class XpathAnalyzer
             foreach (var node in nodes)
             {
                 var nav = node.CreateNavigator();
+                if (nav == null) continue;
                 var it = nav.Select(predExpr);
                 if (!it.MoveNext()) continue; // 谓词在节点上不成立 → 不命中
 
@@ -452,6 +453,7 @@ public sealed class XpathAnalyzer
                 {
                     // 在目标节点上下文求值子路径；命中节点向上解析到顶层 Def（与引擎一致）。
                     var nav = node.CreateNavigator();
+                    if (nav == null) continue;
                     var it = nav.Select(suffix);
                     while (it.MoveNext())
                     {

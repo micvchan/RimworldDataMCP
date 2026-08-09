@@ -20,6 +20,9 @@ public sealed class DefCatalogService
     /// <summary>官方游戏包目录名的展示/兜底顺序。</summary>
     private static readonly string[] OfficialGameOrder = { "Core", "Royalty", "Ideology", "Biotech", "Anomaly", "Odyssey" };
 
+    /// <summary>recompute 阶段并行上限：扩展性测试表明 8~16 线程已达收益平台，32 线程因争用不升反降。</summary>
+    private const int RecomputeMaxParallelism = 16;
+
     private readonly RimworldLocator _locator;
     private readonly ModCatalogService _catalog;
     private readonly DefCacheStore? _cacheStore;
@@ -1855,7 +1858,7 @@ public sealed class DefCatalogService
         long completed = 0;
         const int ProgressStep = 2000;
         Perf($"recompute start patches={patchCount}");
-        Parallel.ForEach(patches, patch =>
+        Parallel.ForEach(patches, new ParallelOptions { MaxDegreeOfParallelism = RecomputeMaxParallelism }, patch =>
         {
             ApplyPatchMatches(patch, analyzer);
             var done = Interlocked.Increment(ref completed);
@@ -1939,7 +1942,7 @@ public sealed class DefCatalogService
         // 失去全部 defName 命中、type 级状态未知的补丁 → 阶段 2 在完整文档上复核（定向索引更新需精确关联）。
         var reverify = new List<PatchRecord>();
         var reverifyLock = new object();
-        Parallel.ForEach(patches, patch =>
+        Parallel.ForEach(patches, new ParallelOptions { MaxDegreeOfParallelism = RecomputeMaxParallelism }, patch =>
         {
             if (fullRecomputeFiles?.Contains((patch.Pack.PackageId, patch.File)) == true)
             {
