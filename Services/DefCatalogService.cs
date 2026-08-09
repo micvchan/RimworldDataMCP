@@ -996,9 +996,25 @@ public sealed class DefCatalogService
     // 本地化查询 API（阶段三）
     // ------------------------------------------------------------------
 
-    /// <summary>全部已加载语言（按 folderName 排序）。</summary>
-    public IReadOnlyList<LanguageRecord> GetLanguages(string? version)
-        => GetDatabase(version).Localization.Languages;
+    /// <summary>全部已加载语言（按 folderName 排序）；mod 非空时仅保留含该来源语言目录的语言。</summary>
+    public IReadOnlyList<LanguageRecord> GetLanguages(string? version, string? mod = null)
+    {
+        var db = GetDatabase(version);
+        if (string.IsNullOrWhiteSpace(mod))
+            return db.Localization.Languages;
+
+        var pack = MatchContentPack(db.ContentPacks, mod);
+        if (pack == null)
+        {
+            throw new ToolErrorException(
+                "mod_not_found",
+                $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+        }
+        return db.Localization.Languages
+            .Where(l => l.Dirs.Any(d => IsSamePack(d.Pack, pack)))
+            .ToList();
+    }
 
     /// <summary>Def 的翻译后 label/description（回退链：目标语言注入 → 默认语言注入 → 原始值）。</summary>
     public (string? Label, string? Description) GetTranslatedLabelAndDescription(DefRecord def, string? version, string? language)

@@ -1026,6 +1026,25 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           "已加载语言应包含官方简体中文（tar 语言包，friendlyNameEnglish=Simplified Chinese）")
     print(f"[ok] list_languages languages={langs['languages']} active={langs['activeLanguage']} 耗时={ms:.0f}ms")
 
+    # list_languages 的 mod 过滤：Core（ludeon.rimworld）应至少含 English（仅保留含该来源语言目录的语言）。
+    (langs_core, ms_core) = measure('list_languages(mod="ludeon.rimworld")', perf,
+                                    lambda: ok(call_tool(client, "list_languages",
+                                                         {"mod": "ludeon.rimworld"}), "list_languages(mod)"))
+    check(isinstance(langs_core.get("languages"), list) and len(langs_core["languages"]) >= 1,
+          "list_languages(mod=Core) 应返回至少 1 个语言")
+    check("English" in langs_core["languages"],
+          f"list_languages(mod=Core) 应包含 English，实际: {langs_core['languages']}")
+    check(langs_core["count"] <= langs["count"],
+          f"list_languages(mod=Core) count 应 <= 全部（{langs['count']}），实际: {langs_core['count']}")
+    check(langs_core.get("activeLanguage") == langs.get("activeLanguage"),
+          "list_languages(mod=Core) 激活语言应与未过滤一致")
+    # 无效 mod → mod_not_found。
+    e_ll = call_tool(client, "list_languages", {"mod": "NoSuchPack"})
+    check(e_ll["status"] == "error" and e_ll["error"]["code"] == "mod_not_found",
+          f"list_languages(未知 mod) 应返回 mod_not_found，实际: {e_ll.get('error', {}).get('code')}")
+    print(f"[ok] list_languages(mod=Core) count={langs_core['count']} 耗时={ms_core:.0f}ms "
+          f"(mod_not_found 错误路径通过)")
+
     # find_translation：Core English Keyed 的常见键 "OK"（默认 Keyed）。
     (k, ms) = measure('find_translation(query="OK", language="English")', perf,
                       lambda: ok(call_tool(client, "find_translation",

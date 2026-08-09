@@ -519,7 +519,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `list_languages`
 
-列出目前所有可用语言（来自加载中的内容包，纳入范围与 Def 数据库一致）。返回全部已加载语言的友好名 friendlyNameEnglish（按 folderName 排序，同名去重）与当前激活语言（friendlyNameEnglish；读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，缺失/无效或未命中时回退默认语言 English）。
+列出目前所有可用语言（来自加载中的内容包，纳入范围与 Def 数据库一致）。返回全部已加载语言的友好名 friendlyNameEnglish（按 folderName 排序，同名去重）与当前激活语言（friendlyNameEnglish；读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，缺失/无效或未命中时回退默认语言 English）。可选 `mod`（包名/目录名）过滤来源：仅保留含该来源语言目录的语言。
 
 返回字段（`data` 内）：
 
@@ -529,7 +529,14 @@ dotnet build RimworldDataServer.slnx -c Release
 | `count` | int | 语言数量 |
 | `activeLanguage` | string | 当前激活语言（friendlyNameEnglish） |
 
-参数：`version`（可选，默认当前版本）。错误码：`invalid_version`、`game_version_unknown`。
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `mod` | `null` | 来源过滤（包名或目录名）；仅保留含该来源语言目录的语言 |
+| `version` | `current` | 目标版本 |
+
+错误码：`mod_not_found`、`invalid_version`、`game_version_unknown`。
 
 #### `find_translation`
 

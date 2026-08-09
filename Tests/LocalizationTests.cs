@@ -339,6 +339,50 @@ public class LocalizationTests : LocalizationTestBase
         Assert.Equal("English", data.GetProperty("activeLanguage").GetString());
     }
 
+    [Fact]
+    public void ListLanguages_ModFilter_FiltersBySource_InvalidModErrors()
+    {
+        // 追加仅含 English 的 ModB 并加入激活列表（ModA/Core 已含 English + ChineseSimplified）。
+        var modBDir = Path.Combine(GameDir, "Mods", "ModB");
+        Directory.CreateDirectory(Path.Combine(modBDir, "About"));
+        File.WriteAllText(Path.Combine(modBDir, "About", "About.xml"),
+            """<?xml version="1.0" encoding="utf-8"?><ModMetaData><name>Mod B</name><packageId>Author.ModB</packageId></ModMetaData>""");
+        _temp.CreateFileIn(modBDir, "Languages/English/Keyed/UI.xml",
+            "<LanguageData><Greeting>Hello from B</Greeting></LanguageData>");
+        _temp.CreateFileIn(GameDir, "Config/ModsConfig.xml",
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModsConfigData>
+              <activeMods>
+                <li>ludeon.rimworld</li>
+                <li>Author.ModA</li>
+                <li>Author.ModB</li>
+              </activeMods>
+            </ModsConfigData>
+            """);
+
+        // 服务层：无过滤 → 2 语言；过滤 ModB → 仅 English；过滤 Core → 两者皆有。
+        Assert.Equal(2, Catalog.GetLanguages(null).Count);
+        Assert.Equal(new[] { "English" },
+            Catalog.GetLanguages(null, "Author.ModB").Select(l => l.FriendlyNameEnglish).ToArray());
+        Assert.Equal(new[] { "ChineseSimplified", "English" },
+            Catalog.GetLanguages(null, "ludeon.rimworld").Select(l => l.FriendlyNameEnglish).ToArray());
+
+        // 工具层：mod 过滤 + 激活语言不变。
+        var json = ListLanguagesTool.ListLanguages(mod: "Author.ModB");
+        using var doc = JsonDocument.Parse(json);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.Equal(new[] { "English" },
+            data.GetProperty("languages").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(1, data.GetProperty("count").GetInt32());
+        Assert.Equal("English", data.GetProperty("activeLanguage").GetString());
+
+        // mod 无效 → mod_not_found。
+        var bad = ListLanguagesTool.ListLanguages(mod: "NoSuchPack");
+        using var badDoc = JsonDocument.Parse(bad);
+        Assert.Equal("mod_not_found", badDoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
     // ------------------------------------------------------------------
     // 缓存 round-trip 与语言文件增量（Task 2）
     // ------------------------------------------------------------------

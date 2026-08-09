@@ -519,7 +519,7 @@ Error codes: `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
 #### `list_languages`
 
-Lists all currently available languages (from loaded content packs; scope matches the Def database). Returns the friendly names friendlyNameEnglish of all loaded languages (sorted by folderName, deduplicated by name) and the current active language (friendlyNameEnglish; read from `langFolderName` in the user data directory's `Config/Prefs.xml`, falling back to the default language English when missing/invalid or unmatched).
+Lists all currently available languages (from loaded content packs; scope matches the Def database). Returns the friendly names friendlyNameEnglish of all loaded languages (sorted by folderName, deduplicated by name) and the current active language (friendlyNameEnglish; read from `langFolderName` in the user data directory's `Config/Prefs.xml`, falling back to the default language English when missing/invalid or unmatched). Optionally filter by source with `mod`: keeps only languages that have at least one language directory from that content pack.
 
 Returned fields (inside `data`):
 
@@ -529,7 +529,14 @@ Returned fields (inside `data`):
 | `count` | int | Number of languages |
 | `activeLanguage` | string | Current active language (friendlyNameEnglish) |
 
-Arguments: `version` (optional, default the current version). Error codes: `invalid_version`, `game_version_unknown`.
+Arguments:
+
+| Argument | Default | Description |
+|---|---|---|
+| `mod` | `null` | Source filter (package ID or directory name); keeps only languages that have at least one language directory from that source |
+| `version` | `current` | Target version |
+
+Error codes: `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
 #### `find_translation`
 
