@@ -12,7 +12,8 @@ namespace RimworldDataServer.Tests;
 /// 运行：
 ///   $env:RIMWORLD_PERF_TESTS = "1"
 ///   dotnet test Tests/Tests.csproj --filter "Category=Perf" -c Release --nologo -v n
-/// 目录可用环境变量覆盖：RIMWORLD_GAME_DIR / RIMWORLD_WORKSHOP_DIR。
+/// 游戏目录/创意工坊目录由 RimworldLocator 自动探测（Steam 注册表 → libraryfolders.vdf 各库 →
+/// 默认候选路径），并验证自动探测是否生效（DetectionSource 应为自动探测来源，而非显式指定）。
 ///
 /// 覆盖 includeInactive=true forceRefresh 全量构建（此前挂起的场景），用 90 秒看门狗
 /// 保证「出结果」；通过 PerfSink 订阅服务端 [perf] 阶段日志，实时显示每个阶段进度
@@ -31,25 +32,6 @@ public class InitializePerfTests
         _output = output;
     }
 
-    // 与 scripts/smoke_test.py 候选一致的探测顺序。
-    private static readonly string[] GameDirCandidates =
-    {
-        @"D:\SteamLibrary\steamapps\common\RimWorld",
-        @"C:\Program Files (x86)\Steam\steamapps\common\RimWorld",
-        @"C:\Program Files\Steam\steamapps\common\RimWorld",
-        @"D:\Steam\steamapps\common\RimWorld",
-        @"E:\SteamLibrary\steamapps\common\RimWorld",
-    };
-
-    private static readonly string[] WorkshopCandidates =
-    {
-        @"D:\SteamLibrary\steamapps\workshop\content\294100",
-        @"C:\Program Files (x86)\Steam\steamapps\workshop\content\294100",
-        @"C:\Program Files\Steam\steamapps\workshop\content\294100",
-        @"D:\Steam\steamapps\workshop\content\294100",
-        @"E:\SteamLibrary\steamapps\workshop\content\294100",
-    };
-
     [Fact]
     public async Task IncludeInactive_FullBuild_CompletesWithin90Seconds()
     {
@@ -60,25 +42,27 @@ public class InitializePerfTests
             return;
         }
 
-        var gameDir = Environment.GetEnvironmentVariable("RIMWORLD_GAME_DIR")
-                      ?? GameDirCandidates.FirstOrDefault(Directory.Exists);
-        var workshopDir = Environment.GetEnvironmentVariable("RIMWORLD_WORKSHOP_DIR")
-                          ?? WorkshopCandidates.FirstOrDefault(Directory.Exists);
-        if (gameDir == null)
+        // 不显式指定游戏/创意工坊目录：由 RimworldLocator 自动探测（Steam 注册表 →
+        // libraryfolders.vdf 各库 → 默认候选路径），并验证自动探测确实生效
+        // （DetectionSource 应为自动探测来源，而非显式指定产生的 command-line-arg）。
+        var options = new RimworldLocatorOptions();
+        var locator = new RimworldLocator(options);
+        RimworldInstall install;
+        try
         {
-            _output.WriteLine("[skip] 未定位到 RimWorld 游戏目录，跳过真实环境性能测试。");
+            install = locator.Locate();
+        }
+        catch (ToolErrorException ex)
+        {
+            _output.WriteLine($"[skip] 自动探测未定位到 RimWorld 游戏目录: {ex.Message}");
             return;
         }
+        var gameDir = install.GameDir;
+        var workshopDir = install.WorkshopDir;
+        Assert.NotEqual("command-line-arg", install.DetectionSource);
+        _output.WriteLine($"[ok] 自动探测生效: detectionSource={install.DetectionSource}");
 
         using var temp = new TempFolder();
-        var options = new RimworldLocatorOptions
-        {
-            GameDir = gameDir,
-            WorkshopDir = workshopDir,
-            UseRegistry = false,
-            UseDefaultCandidates = false
-        };
-        var locator = new RimworldLocator(options);
         var mods = new ModCatalogService(locator);
         var store = new DefCacheStore(temp.CreateDir("cache"));
         var service = new DefCatalogService(locator, mods, store);

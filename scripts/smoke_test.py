@@ -12,9 +12,11 @@
    get_mod_assemblies / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
 
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
-   用本机真实的 Rimworld 安装（游戏数据 Data/ + 本地 Mods/ + 创意工坊 + 真实
-   ModsConfig.xml 激活顺序）启动 RimworldDataServer，验证全部工具在真实数据下返回合理
-   结果，并检测初始化（forceRefresh vs cache-hit）、查询、搜索与 XPath 查询性能。
+   启动 RimworldDataServer 时不传 --game-dir/--workshop-dir，由服务器自动探测本机真实的
+   Rimworld 安装（Steam 注册表/libraryfolders.vdf/默认候选路径），先用 get_game_info 验证
+   自动探测是否生效（detectionSource 应为自动探测来源），再以真实游戏数据（Data/ + 本地
+   Mods/ + 创意工坊 + 真实 ModsConfig.xml 激活顺序）验证全部工具返回合理结果，并检测初始化
+   （forceRefresh vs cache-hit）、查询、搜索与 XPath 查询性能。
    SQLite 缓存写入临时目录（--def-db-cache-dir），可用 --keep-cache 保留以便复跑。
    未激活 mod 测试默认关闭（--test-inactive）：本机常见大量订阅未启用的创意工坊 mod，
    含未激活内容的全量构建与模式切换可能耗时数十秒，仅在显式开启时执行。
@@ -25,7 +27,6 @@
     python scripts/smoke_test.py --real-only              # 仅真实环境冒烟
     python scripts/smoke_test.py --build                  # 先 dotnet build -c Release
     python scripts/smoke_test.py --exe <path>             # 指定 RimworldDataServer.exe
-    python scripts/smoke_test.py --game-dir <path> --workshop-dir <path>
     python scripts/smoke_test.py --cache-dir <path>       # 真实环境缓存目录（默认 scripts 下临时目录）
     python scripts/smoke_test.py --tmp-dir <path>         # 临时目录父目录（默认 scripts 目录）
     python scripts/smoke_test.py --keep-cache             # 真实环境结束时保留缓存目录
@@ -60,23 +61,6 @@ PROTOCOL_VERSION = "2025-06-18"
 
 # 真实 Core 中确定存在的示例 def（用于真实环境 get_def_data / get_def_patches / search 冒烟）。
 KNOWN_DEF = "MeleeWeapon_Knife"
-
-# 本机常见 RimWorld 安装候选（按顺序探测；均可被 --game-dir / --workshop-dir 覆盖）。
-GAME_DIR_CANDIDATES = [
-    r"D:\SteamLibrary\steamapps\common\RimWorld",
-    r"C:\Program Files (x86)\Steam\steamapps\common\RimWorld",
-    r"C:\Program Files\Steam\steamapps\common\RimWorld",
-    r"D:\Steam\steamapps\common\RimWorld",
-    r"E:\SteamLibrary\steamapps\common\RimWorld",
-]
-WORKSHOP_CANDIDATES = [
-    r"D:\SteamLibrary\steamapps\workshop\content\294100",
-    r"C:\Program Files (x86)\Steam\steamapps\workshop\content\294100",
-    r"C:\Program Files\Steam\steamapps\workshop\content\294100",
-    r"D:\Steam\steamapps\workshop\content\294100",
-    r"E:\SteamLibrary\steamapps\workshop\content\294100",
-]
-
 
 class CheckFailed(Exception):
     """断言失败。"""
@@ -437,19 +421,10 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 # 真实环境冒烟 + 性能检测（只读）
 # =====================================================================================
 
-def pick_existing(candidates: list[str]) -> str | None:
-    for c in candidates:
-        if c and os.path.isdir(c):
-            return c
-    return None
-
-
-def start_real_server(exe_path: Path, game_dir: str | None, workshop_dir: str | None, cache_dir: Path):
+def start_real_server(exe_path: Path, cache_dir: Path):
+    # 不传 --game-dir/--workshop-dir：由服务器自动探测（Steam 注册表/libraryfolders.vdf/默认候选路径），
+    # 自动探测是否生效在握手后通过 get_game_info 验证。
     cmd = [str(exe_path), "--def-db-cache-dir", str(cache_dir)]
-    if game_dir:
-        cmd += ["--game-dir", str(game_dir)]
-    if workshop_dir:
-        cmd += ["--workshop-dir", str(workshop_dir)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stderr_lines: list[str] = []
 
@@ -851,15 +826,14 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     return d  # 供会话二对比
 
 
-def session_restart_lazy_load(exe_path: Path, game_dir: str | None, workshop_dir: str | None,
-                              cache_dir: Path, prev_parent_name: str, test_inactive: bool) -> list[tuple[str, float]]:
+def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name: str, test_inactive: bool) -> list[tuple[str, float]]:
     """会话二：重启新进程，不经 initialize 直接查询（懒加载，应走缓存命中）。
 
     test_inactive=true 时会话一结束时已写回「仅激活」缓存（60s 总耗时约束下避免
     「缓存含未激活 → 懒加载仅激活」的二次重构建；该隔离语义由会话一查询隔离覆盖），
     懒加载为纯 cache-hit；关闭时同为纯 cache-hit。返回会话二耗时表。"""
     print("\n--- 会话二：重启后懒加载（缓存命中 + 查询一次到位）---")
-    proc, stderr_lines = start_real_server(exe_path, game_dir, workshop_dir, cache_dir)
+    proc, stderr_lines = start_real_server(exe_path, cache_dir)
     t_start = time.perf_counter()
     client = McpClient(proc)
     handshake(client)
@@ -922,8 +896,7 @@ def print_perf(perf: list[tuple[str, float]]) -> None:
     print("=" * 40)
 
 
-def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
-                   cache_dir_arg: str | None, keep_cache: bool, test_inactive: bool, tmp_root: Path) -> int:
+def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_inactive: bool, tmp_root: Path) -> int:
     """真实环境冒烟 + 性能检测。返回退出码（0 成功 / 1 失败）。"""
     print("=== 真实环境冒烟（只读 + 性能检测）===")
     if test_inactive:
@@ -933,14 +906,7 @@ def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
     else:
         print("[info] 未激活 mod 测试默认关闭，仅测已激活内容；如需含未激活的性能拆分，"
               "请显式传入 --test-inactive（耗时高）。")
-
-    game_dir = game_dir or pick_existing(GAME_DIR_CANDIDATES)
-    workshop_dir = workshop_dir or pick_existing(WORKSHOP_CANDIDATES)
-    if not game_dir:
-        print("错误: 未定位到 Rimworld 游戏目录，请用 --game-dir 显式指定。", file=sys.stderr)
-        return 1
-    print(f"使用游戏目录: {game_dir}")
-    print(f"使用创意工坊: {workshop_dir or '（未找到，跳过）'}")
+    # 游戏目录/创意工坊目录不在此处解析：由服务器自动探测，握手后通过 get_game_info 验证。
 
     base = Path(tempfile.mkdtemp(prefix="rimworld-real-smoke-", dir=tmp_root))
     cache_dir = Path(cache_dir_arg).resolve() if cache_dir_arg else base / "cache"
@@ -954,12 +920,29 @@ def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
     try:
         # 会话一：全量构建 → 缓存命中 → 查询。
         t_sess1 = t_run
-        proc, stderr_lines = start_real_server(exe, game_dir, workshop_dir, cache_dir)
+        proc, stderr_lines = start_real_server(exe, cache_dir)
         client = McpClient(proc)
         handshake(client)
         tools = client.request("tools/list").get("tools", [])
         check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
-        print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具\n--- 会话一：初始化与查询 ---")
+        print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具")
+
+        # 自动探测验证：未传 --game-dir/--workshop-dir，get_game_info 应定位到有效游戏目录，
+        # 且 detectionSource 为自动探测来源（非 command-line-arg）。
+        gi = ok(call_tool(client, "get_game_info"), "get_game_info")
+        auto_sources = {"steam-registry", "steam-root-override", "default-path"}
+        check(gi.get("gameDir") and os.path.isdir(gi["gameDir"]),
+              f"自动探测应定位到存在的游戏目录，实际: {gi.get('gameDir')!r}")
+        check(gi.get("detectionSource") in auto_sources,
+              f"detectionSource 应为自动探测来源 {sorted(auto_sources)}，实际: {gi.get('detectionSource')!r}")
+        workshop_dir = gi.get("workshopDir")
+        if workshop_dir:
+            check(os.path.isdir(workshop_dir), f"自动探测的 workshopDir 应存在: {workshop_dir}")
+        print(f"[ok] 自动探测生效：detectionSource={gi.get('detectionSource')}")
+        print(f"使用游戏目录: {gi['gameDir']}")
+        print(f"使用创意工坊: {workshop_dir or '（未找到，跳过）'}")
+
+        print("\n--- 会话一：初始化与查询 ---")
         prev = session_initialize_and_queries(client, perf, test_inactive)
         t_sess1_end = time.perf_counter()
 
@@ -981,7 +964,7 @@ def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
             t_sess2_end = time.perf_counter()
         else:
             t_sess2 = time.perf_counter()
-            perf2 = session_restart_lazy_load(exe, game_dir, workshop_dir, cache_dir, prev["parentName"], test_inactive)
+            perf2 = session_restart_lazy_load(exe, cache_dir, prev["parentName"], test_inactive)
             perf.extend(perf2)
             t_sess2_end = time.perf_counter()
 
@@ -1052,8 +1035,6 @@ def main() -> int:
                         help="仅执行离线增量冒烟（需修改文件的测试，不依赖游戏安装）")
     parser.add_argument("--real-only", action="store_true", help="仅执行真实环境冒烟（默认与离线增量冒烟一起执行）")
     parser.add_argument("--keep", action="store_true", help="离线冒烟失败时保留临时伪造目录")
-    parser.add_argument("--game-dir", help="Rimworld 游戏目录（真实环境；默认自动探测常见路径）")
-    parser.add_argument("--workshop-dir", help="创意工坊目录 steamapps/workshop/content/294100（真实环境；默认自动探测）")
     parser.add_argument("--cache-dir", help="真实环境 SQLite 缓存目录（默认 scripts 下临时目录）")
     parser.add_argument("--keep-cache", action="store_true", help="真实环境结束时保留缓存目录（复跑可观察 cache-hit）")
     parser.add_argument("--tmp-dir", help="临时目录父目录（离线伪造目录 / 真实环境缓存默认置于 scripts 目录）")
@@ -1094,8 +1075,7 @@ def main() -> int:
         if not args.real_only:
             run_offline_smoke(exe, args.keep, tmp_root)
         if not args.offline_only:
-            rc = run_real_smoke(exe, args.game_dir, args.workshop_dir, args.cache_dir,
-                                args.keep_cache, args.test_inactive, tmp_root)
+            rc = run_real_smoke(exe, args.cache_dir, args.keep_cache, args.test_inactive, tmp_root)
             if rc != 0:
                 return rc
         print(f"\n冒烟测试全部通过 ✓（脚本总耗时 {time.perf_counter() - t_main:.1f}s）")
