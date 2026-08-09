@@ -565,7 +565,7 @@ public sealed record DefInjectedEntry
     public required string LoadFolder { get; init; }
 }
 
-/// <summary>Keyed 贡献（合并前的原始条目；持久化到 keyed_raw，增量按贡献重放）。</summary>
+/// <summary>Keyed 贡献（合并前的原始条目；仅构建期内存存在，生效条目由 BuildLocalizationIndex 合并后直写 keyed 表）。</summary>
 public sealed record KeyedContribution
 {
     public required LanguageRecord Language { get; init; }
@@ -581,7 +581,7 @@ public sealed record KeyedContribution
     public int? Line { get; init; }
 }
 
-/// <summary>DefInjected 贡献（合并前的原始条目；持久化到 def_injected_raw）。</summary>
+/// <summary>DefInjected 贡献（合并前的原始条目；仅构建期内存存在，生效条目合并后直写 def_injected 表）。</summary>
 public sealed record DefInjectedContribution
 {
     public required LanguageRecord Language { get; init; }
@@ -636,7 +636,7 @@ public sealed class LocalizationIndex
     /// <summary>默认语言（folderName == "English"；无则首个；无语言时 null）。</summary>
     public required LanguageRecord? DefaultLanguage { get; init; }
 
-    /// <summary>构建期原始贡献（供 SQLite 持久化 keyed_raw/def_injected_raw；缓存加载时为空）。</summary>
+    /// <summary>构建期原始贡献（仅内存用于合并出 KeyedByLang/DefInjectedByLang；缓存加载时为空）。</summary>
     public List<KeyedContribution> KeyedContributions { get; init; } = new();
 
     public List<DefInjectedContribution> DefInjectedContributions { get; init; } = new();

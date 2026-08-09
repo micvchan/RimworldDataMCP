@@ -33,6 +33,8 @@ public sealed class DefCatalogService
         _locator = locator;
         _catalog = catalog;
         _cacheStore = cacheStore;
+        // 透传 DefCacheStore 分块写入计时，与 initialize 各阶段日志同源（[perf] 前缀）。
+        if (cacheStore != null) cacheStore.PerfSink = Perf;
     }
 
     /// <summary>阶段级性能日志观察者（测试可注入以实时接收进度行；写 stderr 不干扰 MCP stdout
@@ -139,22 +141,22 @@ public sealed class DefCatalogService
                         else
                         {
                             // 文件级增量：仅重新解析 changed/added 文件，删 removed 记录，重算索引。
-                            // 补丁关联增量合并（P0-1）：仅变更补丁文件的补丁（ParseFiles 产出空关联）
-                            // 在完整文档上重算，其余补丁用变更 def 子集做 delta 合并。
-                            var (changes, languages) = BuildFileChanges(discovery, diff, timings);
+                            var (changes, _) = BuildFileChanges(discovery, diff, timings);
                             Perf($"parse done {timings.ParseMs}ms changes={changes.Count}（文件级增量）");
-                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(versionKey, changes, languages));
+                            var languageChanged = changes.Any(c => c.FileKind == FileKind.Languages);
+                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(versionKey, changes));
                             var patchRecompute = BuildIncrementalPatchRecompute(changes);
 
                             // ①（P0-3）内存 record 集套用：语言文件未变且内存有上一构建时，以它为基删旧加新
-                            // （跳过 ReadAllRows 全量行读取 ~1.9s）；语言文件变了 → 回退 ReadAllRows（生效条目需
-                            // 由 SQLite RecomputeEffective 重算）。SQLite 侧已由 ApplyFileChanges 维护，两侧一致。
+                            // （跳过 ReadAllRows 全量行读取 ~1.9s）；语言文件变了 → 回退 ReadAllRows 取
+                            // def/模板/补丁，本地化改由 ParseAllLanguages 重解析全部语言文件后内存合并
+                            // （SQLite 不再存 raw 贡献行、不再 SQL 重算生效，WriteLocalization 落库内存结果）。
                             DefRecord[] defs;
                             TemplateRecord[] templates;
                             PatchRecord[] patches;
                             LocalizationBuildData localization;
                             var reusedPrevDb = _databases.TryGetValue(DbCacheKey(versionKey, includeInactive), out var prevDb)
-                                               && !changes.Any(c => c.FileKind == FileKind.Languages);
+                                               && !languageChanged;
                             if (reusedPrevDb)
                             {
                                 Perf("cacheRead start（内存复用：跳过 ReadAllRows）");
@@ -167,7 +169,7 @@ public sealed class DefCatalogService
                                 defs = rows.Defs.ToArray();
                                 templates = rows.Templates.ToArray();
                                 patches = rows.Patches.ToArray();
-                                localization = rows.Localization;
+                                localization = languageChanged ? ParseAllLanguages(discovery) : rows.Localization;
                             }
 
                             db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, defs, templates, patches,
@@ -187,6 +189,9 @@ public sealed class DefCatalogService
                                 else
                                     timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
                             }
+                            // ③ 本地化生效行落库：语言文件变化时以内存合并结果为准（SQLite 无 raw/重算路径）。
+                            if (languageChanged)
+                                timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.WriteLocalization(versionKey, db.Localization));
                             Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（文件级增量，delta recompute）");
                             if (packOrderChanged || activeOrderChanged)
                                 timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
@@ -1477,6 +1482,27 @@ public sealed class DefCatalogService
             KeyedContributions = keyed,
             DefInjectedContributions = defInjected
         };
+    }
+
+    /// <summary>语言文件变化时重解析全部语言文件 → 完整贡献（SQLite 不再存 raw 贡献行，
+    /// 生效条目由 BuildLocalizationIndex 内存合并后经 WriteLocalization 落库）。</summary>
+    private LocalizationBuildData ParseAllLanguages(BuildDiscoveryResult discovery)
+    {
+        var langFiles = discovery.Fingerprint.Files.Where(f => f.Kind == FileKind.Languages).ToList();
+        var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in discovery.Packs) packById[p.PackageId] = p;
+        var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
+        Parallel.ForEach(langFiles, f =>
+        {
+            try
+            {
+                parsed[f.Path] = XDocument.Load(f.Path, LoadOptions.SetLineInfo);
+            }
+            catch (XmlException) { /* 损坏文件跳过 */ }
+            catch (IOException) { /* 读取失败跳过 */ }
+            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
+        });
+        return ParseLocalization(discovery, langFiles, parsed, packById);
     }
 
     private static void ParseKeyedFile(
