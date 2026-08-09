@@ -294,8 +294,8 @@ public class DefCatalogServiceTests : IDisposable
             """);
         WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Patch");
 
-        // includeTypeLevel=true：defName 级（谓词命中）+ type 级（Defs/ThingDef）。
-        var res = service.GetPatchesForDef("weapon_knife", limit: 5, includeTypeLevel: true);
+        // defName 级（谓词命中）+ type 级（Defs/ThingDef）始终返回。
+        var res = service.GetPatchesForDef("weapon_knife", limit: 5);
         Assert.Equal(2, res.Total);
         Assert.Equal(1, res.DefNameLevelCount);
         Assert.Equal(1, res.TypeLevelCount);
@@ -304,13 +304,8 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal("PatchOperationReplace", res.Patches[1].Operation);    // type 级在后
         Assert.Equal(new[] { "Author.Patch" }, res.Patches.Select(p => p.Pack.PackageId).Distinct().ToArray());
 
-        // includeTypeLevel=false：仅 defName 级。
-        var resNoType = service.GetPatchesForDef("weapon_knife", includeTypeLevel: false);
-        Assert.Equal(1, resNoType.Total);
-        Assert.Single(resNoType.Patches);
-
         // 其他 defName：defName 级命中（单引号谓词）+ type 级（无谓词的 Defs/ThingDef 补丁）。
-        var sword = service.GetPatchesForDef("Weapon_Sword", includeTypeLevel: true);
+        var sword = service.GetPatchesForDef("Weapon_Sword");
         Assert.Equal(2, sword.Total);
         Assert.Equal(1, sword.DefNameLevelCount);
         Assert.Equal(1, sword.TypeLevelCount);
@@ -318,7 +313,7 @@ public class DefCatalogServiceTests : IDisposable
         Assert.Equal("PatchOperationReplace", sword.Patches[1].Operation); // type 级在后
 
         // limit 截断。
-        var limited = service.GetPatchesForDef("weapon_knife", limit: 1, includeTypeLevel: true);
+        var limited = service.GetPatchesForDef("weapon_knife", limit: 1);
         Assert.Single(limited.Patches);
         Assert.Equal(2, limited.Total);
     }

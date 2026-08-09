@@ -384,7 +384,7 @@ dotnet build RimworldDataServer.slnx -c Release
 按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）：
 
 - defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
-- 类型级（`includeTypeLevel=true` 时返回，无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`。
+- 类型级（无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`，始终返回。
 
 返回字段（`data` 内）：
 
@@ -416,7 +416,6 @@ dotnet build RimworldDataServer.slnx -c Release
 | `defName` | — | Def 名称（必填） |
 | `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
-| `includeTypeLevel` | `false` | 是否额外返回类型级补丁 |
 | `version` | `current` | 目标版本 |
 
 错误码：`def_not_found`（数据库无该 defName）、`invalid_version`、`game_version_unknown`。

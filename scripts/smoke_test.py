@@ -888,9 +888,9 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     print("[ok] get_def_data（def_not_found 错误路径）")
 
     # --- get_def_patches ---
-    (p, ms) = measure(f"get_def_patches(defName={KNOWN_DEF}, includeTypeLevel=true)", perf,
+    (p, ms) = measure(f"get_def_patches(defName={KNOWN_DEF})", perf,
                       lambda: ok(call_tool(client, "get_def_patches",
-                                           {"defName": KNOWN_DEF, "includeTypeLevel": True}),
+                                           {"defName": KNOWN_DEF}),
                                  "get_def_patches"))
     check(isinstance(p["total"], int) and p["total"] >= 0, "total 应为非负整数")
     check(isinstance(p["typeLevelCount"], int), "typeLevelCount 应为整数")

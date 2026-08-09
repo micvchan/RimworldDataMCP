@@ -34,7 +34,7 @@ public static class GetDefDataTool
             }
 
             var db = catalog.GetDatabase(version);
-            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, includeTypeLevel: true, version);
+            var patches = catalog.GetPatchesForDef(def.DefName, limit: 1, version);
 
             var allSources = db.DefsByDefName.TryGetValue(def.DefName, out var sources)
                 ? sources

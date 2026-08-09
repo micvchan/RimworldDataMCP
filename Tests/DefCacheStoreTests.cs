@@ -405,7 +405,7 @@ public class DefCacheStoreTests : IDisposable
 
         var s1 = new DefCatalogService(env.Locator, env.Mods, env.Store);
         s1.Initialize();
-        var full = s1.GetPatchesForDef("Weapon_Knife", limit: 5, includeTypeLevel: true);
+        var full = s1.GetPatchesForDef("Weapon_Knife", limit: 5);
         Assert.Equal(2, full.Total);
         Assert.Equal(1, full.DefNameLevelCount);
         Assert.Equal(1, full.TypeLevelCount);
@@ -416,7 +416,7 @@ public class DefCacheStoreTests : IDisposable
         var s2 = env.NewService();
         var state = s2.Initialize();
         Assert.Equal("cache-hit", state.UpdateMode);
-        var cached = s2.GetPatchesForDef("Weapon_Knife", limit: 5, includeTypeLevel: true);
+        var cached = s2.GetPatchesForDef("Weapon_Knife", limit: 5);
         Assert.Equal(full.Total, cached.Total);
         Assert.Equal(full.DefNameLevelCount, cached.DefNameLevelCount);
         Assert.Equal(full.TypeLevelCount, cached.TypeLevelCount);

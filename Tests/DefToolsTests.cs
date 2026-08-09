@@ -361,9 +361,9 @@ public class DefToolsTests : IDisposable
     // ------------------------------------------------------------------
 
     [Fact]
-    public void GetDefPatches_DefNameLevelFirst_MatchLevel_TypeLevelToggle()
+    public void GetDefPatches_DefNameLevelFirst_MatchLevel_TypeLevelIncluded()
     {
-        // 默认 includeTypeLevel=false：仅 defName 级。
+        // 类型级补丁始终包含（includeTypeLevel 参数已移除，固定为 true）。
         var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife");
         using var doc = JsonDocument.Parse(json);
 
@@ -371,10 +371,12 @@ public class DefToolsTests : IDisposable
         var data = doc.RootElement.GetProperty("data");
         Assert.Equal("MeleeWeapon_Knife", data.GetProperty("defName").GetString());
         Assert.Equal("ThingDef", data.GetProperty("type").GetString());
-        Assert.Equal(1, data.GetProperty("total").GetInt32());
+        Assert.Equal(2, data.GetProperty("total").GetInt32());
         Assert.Equal(1, data.GetProperty("defNameLevelCount").GetInt32());
-        Assert.Equal(0, data.GetProperty("typeLevelCount").GetInt32());
+        Assert.Equal(1, data.GetProperty("typeLevelCount").GetInt32());
+        Assert.Equal(2, data.GetProperty("patches").GetArrayLength());
 
+        // defName 级在前。
         var p0 = data.GetProperty("patches")[0];
         Assert.Equal("PatchOperationAdd", p0.GetProperty("operation").GetString());
         Assert.Equal("defName", p0.GetProperty("matchLevel").GetString());
@@ -385,24 +387,16 @@ public class DefToolsTests : IDisposable
         Assert.EndsWith("CorePatch.xml", p0.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("PatchOperationAdd", p0.GetProperty("xml").GetString()!);
 
-        // includeTypeLevel=true：追加类型级补丁，matchLevel=type，defName 级在前。
-        var withType = JsonDocument.Parse(GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", includeTypeLevel: true));
-        var data2 = withType.RootElement.GetProperty("data");
-        Assert.Equal(2, data2.GetProperty("total").GetInt32());
-        Assert.Equal(1, data2.GetProperty("defNameLevelCount").GetInt32());
-        Assert.Equal(1, data2.GetProperty("typeLevelCount").GetInt32());
-        Assert.Equal(2, data2.GetProperty("patches").GetArrayLength());
-        Assert.Equal("defName", data2.GetProperty("patches")[0].GetProperty("matchLevel").GetString());
-        Assert.Equal("type", data2.GetProperty("patches")[1].GetProperty("matchLevel").GetString());
-        Assert.Equal("PatchOperationReplace", data2.GetProperty("patches")[1].GetProperty("operation").GetString());
-        withType.Dispose();
+        // type 级在后。
+        Assert.Equal("type", data.GetProperty("patches")[1].GetProperty("matchLevel").GetString());
+        Assert.Equal("PatchOperationReplace", data.GetProperty("patches")[1].GetProperty("operation").GetString());
     }
 
     [Fact]
     public void GetDefPatches_LimitClamp_And_EmptyDefName()
     {
         // limit=1 截断返回列表但 total 保持完整。
-        var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", limit: 1, includeTypeLevel: true);
+        var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", limit: 1);
         using var doc = JsonDocument.Parse(json);
         var data = doc.RootElement.GetProperty("data");
         Assert.Single(data.GetProperty("patches").EnumerateArray());

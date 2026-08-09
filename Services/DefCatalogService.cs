@@ -390,9 +390,9 @@ public sealed class DefCatalogService
 
     /// <summary>
     /// 按 defName 返回可能影响该 Def 的补丁：defName 级（xpath defName 谓词）在前，
-    /// type 级（xpath 指向 Def 类型）仅在 includeTypeLevel=true 时返回。
+    /// type 级（xpath 指向 Def 类型）在后，始终返回。
     /// </summary>
-    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, bool includeTypeLevel = false, string? version = null, int offset = 0)
+    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
@@ -410,7 +410,7 @@ public sealed class DefCatalogService
             ? (IReadOnlyList<PatchRecord>)dn
             : Array.Empty<PatchRecord>();
         var typeLevel = Array.Empty<PatchRecord>();
-        if (includeTypeLevel && db.PatchesByType.TryGetValue(def.Type, out var tl))
+        if (db.PatchesByType.TryGetValue(def.Type, out var tl))
         {
             // 类型级 = xpath 指向该类型且无 defName 谓词、且未在 defName 级出现的操作（spec：类型级为「无 defName 谓词」）。
             var inDefName = new HashSet<PatchRecord>(defNameLevel);
