@@ -131,6 +131,33 @@ public partial class Program
             .WithStdioServerTransport() // stdio transport for MCP clients
             .WithToolsFromAssembly();   // auto-discover [McpServerTool]s in this assembly
 
+        // CallTool 参数错误守卫：拦截 SDK 参数绑定失败（缺失必填参数 / 未知参数名 / 类型错误），
+        // 返回结构化错误响应（含预期参数清单与相似参数名建议），替代 SDK 的笼统
+        // "An error occurred invoking 'X'." 消息。
+        builder.Services.Configure<ModelContextProtocol.Server.McpServerOptions>(options =>
+        {
+            options.Filters.Request.CallToolFilters.Add(next => async (request, cancellationToken) =>
+            {
+                // 请求侧预校验：参数名/必填性错误直接返回，不进入工具调用。
+                var rejected = CallToolErrorGuard.BuildErrorResult(request);
+                if (rejected is not null)
+                    return rejected;
+
+                try
+                {
+                    return await next(request, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    // SDK 参数绑定异常 → 结构化错误；其余异常保持原行为（由 SDK 处理）。
+                    var converted = CallToolErrorGuard.BuildErrorFromException(request, ex);
+                    if (converted is not null)
+                        return converted;
+                    throw;
+                }
+            });
+        });
+
         var app = builder.Build();
 
         // Initialize service locator
