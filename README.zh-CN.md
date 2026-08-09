@@ -8,7 +8,7 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
-典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_info` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
+典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_info` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_def_types` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
 
 ---
 
@@ -492,6 +492,29 @@ dotnet build RimworldDataServer.slnx -c Release
 
 错误码：`type_not_found`（数据库不存在该类型的任何 Def）、`mod_not_found`、`invalid_version`、`game_version_unknown`。
 
+#### `list_def_types`
+
+列出数据库中全部已知 Def 类型（根元素名，忽略大小写去重并排序），可加 `mod` 过滤来源，支持 `limit`（0=全部，默认 0）与 `offset` 分页。
+
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | int | 本页条数 |
+| `total` | int | 类型总数 |
+| `types` | string[] | Def 类型列表（忽略大小写去重并排序） |
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `mod` | `null` | 来源过滤（包名或目录名）；仅保留存在该来源有效 Def 的类型 |
+| `limit` | `0` | 返回条数上限（0=全部，最大 10000） |
+| `offset` | `0` | 跳过条数 |
+| `version` | `current` | 目标版本 |
+
+错误码：`mod_not_found`、`invalid_version`、`game_version_unknown`。
+
 ### 本地化数据
 
 #### `list_languages`
@@ -600,7 +623,7 @@ dotnet test RimworldDataServer.slnx -c Release
    - **增加数据**：新增 `ModA/Defs/NewWeapon.xml`（新 def `MeleeWeapon_Machete`）；
    - **减少数据**：删除 `NewWeapon.xml`、再从 Core 的 `ThingDefs_Weapons.xml` 移除一个 def。
 
-   每次修改后重启服务（复用同一缓存目录），验证 `initialize_def_database` 报告 `updateMode=incremental` 且 `changedFiles`/`addedFiles`/`removedFiles` 分类正确、`defCount` 正确变化，并验证各查询工具（`get_def_data` / `search_defs` 文本与 xpath / `list_defs_by_type`）确实反映增量结果。其余只读测试由真实环境冒烟覆盖，不在此重复。
+   每次修改后重启服务（复用同一缓存目录），验证 `initialize_def_database` 报告 `updateMode=incremental` 且 `changedFiles`/`addedFiles`/`removedFiles` 分类正确、`defCount` 正确变化，并验证各查询工具（`get_def_data` / `search_defs` 文本与 xpath / `list_defs_by_type` / `list_def_types`）确实反映增量结果。其余只读测试由真实环境冒烟覆盖，不在此重复。
 2. **真实环境冒烟 + 性能检测**（只读，不修改任何真实游戏/mod/配置文件）：启动服务器时不传 `--game-dir`/`--workshop-dir`，由服务器自动探测本机真实的 Rimworld 安装（Steam 注册表 / libraryfolders.vdf / 默认候选路径），先用 `get_game_info` 验证自动探测是否生效（`detectionSource` 应为自动探测来源），再以真实游戏数据（`Data/` + 本地 `Mods/` + 创意工坊 + 真实 `ModsConfig.xml` 激活顺序）验证全部工具返回合理结果，并检测初始化（`forceRefresh` vs `cache-hit`）、查询、搜索与 XPath 查询性能（含首次统一 Defs 文档构建 / 表达式缓存复用的耗时对比）。
 
 ### 运行

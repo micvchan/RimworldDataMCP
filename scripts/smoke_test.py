@@ -12,8 +12,8 @@
    ③减少数据：删除 NewWeapon.xml、再从 Core 的 ThingDefs_Weapons.xml 移除一个 def。
    每次修改后重启服务（复用同一缓存目录），验证 initialize_def_database 报告
    updateMode=incremental 且 changedFiles/addedFiles/removedFiles 分类正确、defCount 正确
-   变化，并验证各查询工具（get_def_data / search_defs 文本与 xpath / list_defs_by_type）
-   确实反映增量结果。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
+   变化，并验证各查询工具（get_def_data / search_defs 文本与 xpath / list_defs_by_type /
+   list_def_types）确实反映增量结果。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
    get_mod_info / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
 
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
@@ -355,7 +355,7 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
     减少数据（删除 def 文件、改动文件移除 def）→ 每次修改后重启服务（复用缓存目录）→
     incremental」的完整流程，验证 initialize_def_database 报告 updateMode=incremental、
     changedFiles/addedFiles/removedFiles 分类正确、defCount 正确变化，且 get_def_data /
-    search_defs（文本与 xpath）/ list_defs_by_type 确实反映增量结果；最后再次
+    search_defs（文本与 xpath）/ list_defs_by_type / list_def_types 确实反映增量结果；最后再次
     initialize=cache-hit 验证增量后指纹已更新。
     """
     print("--- 离线增量冒烟（需修改文件的测试：数据变动 / 增加数据 / 减少数据）---")
@@ -490,7 +490,16 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
             l = call_tool(client, "list_defs_by_type", {"type": "ThingDef", "limit": 0})["data"]
             check(MACHETE in l["defNames"],
                   "list_defs_by_type(ThingDef) 应含新 def MeleeWeapon_Machete")
-            print("[ok] 增加数据已生效：get_def_data / search_defs / xpath / list_defs_by_type 均可见新 def")
+            # list_def_types：类型列表应包含 ThingDef（新 def 仍为该类型）。
+            t = call_tool(client, "list_def_types")["data"]
+            check("ThingDef" in t["types"] and t["total"] >= 1,
+                  f"list_def_types 应包含 ThingDef，实际: {t['types']}")
+            # mod 过滤：仅保留存在该来源有效 Def 的类型（ModA 只提供 ThingDef）。
+            t_mod = call_tool(client, "list_def_types", {"mod": "Author.A"})["data"]
+            check(t_mod["types"] == ["ThingDef"],
+                  f"list_def_types(mod=Author.A) 应为 [ThingDef]，实际: {t_mod['types']}")
+            print("[ok] 增加数据已生效：get_def_data / search_defs / xpath / list_defs_by_type / "
+                  "list_def_types 均可见新 def")
 
         with_session(added)
 
@@ -986,6 +995,24 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(all(isinstance(n, str) and n for n in l["defNames"]), "defNames 应为非空字符串列表")
     print(f"[ok] list_defs_by_type(type=ThingDef, limit=5) total={l['total']} 耗时={ms:.0f}ms")
 
+    # --- list_def_types ---
+    (lt, ms_lt) = measure("list_def_types", perf,
+                          lambda: ok(call_tool(client, "list_def_types"), "list_def_types"))
+    check(isinstance(lt.get("types"), list) and len(lt["types"]) >= 1,
+          "list_def_types 应返回至少 1 个 Def 类型")
+    check(lt["total"] == len(lt["types"]) and lt["count"] == len(lt["types"]),
+          "list_def_types 未分页时 count/total 应等于 types 长度")
+    check(all(isinstance(t, str) and t for t in lt["types"]), "types 应为非空字符串列表")
+    check("ThingDef" in lt["types"], f"list_def_types 应包含 ThingDef，实际: {lt['types']}")
+    # mod 过滤：仅保留存在该来源有效 Def 的类型（Core 至少含 ThingDef）。
+    (lt_mod, ms_ltm) = measure('list_def_types(mod="ludeon.rimworld")', perf,
+                               lambda: ok(call_tool(client, "list_def_types",
+                                                    {"mod": "ludeon.rimworld"}), "list_def_types(mod)"))
+    check("ThingDef" in lt_mod["types"] and lt_mod["total"] <= lt["total"],
+          f"list_def_types(mod=Core) 应包含 ThingDef 且 total<=全部，实际: {lt_mod['types']}")
+    print(f"[ok] list_def_types types={lt['types']} total={lt['total']} 耗时={ms_lt:.0f}ms "
+          f"(mod=Core total={lt_mod['total']} 耗时={ms_ltm:.0f}ms)")
+
     # --- 阶段三：本地化（语言）冒烟 ---
     (langs, ms) = measure("list_languages", perf,
                           lambda: ok(call_tool(client, "list_languages"), "list_languages"))
@@ -1103,7 +1130,7 @@ def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name:
     startup_ms = (time.perf_counter() - t_start) * 1000
     try:
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 13, f"tools/list 应返回 13 个工具，实际 {len(tools)}")
+        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
 
         # 预热：首个 tools/call 会吸收进程一次性开销（DI 解析/反射/原生库加载等），单独测量以便隔离。
         perf: list[tuple[str, float]] = []
@@ -1200,7 +1227,7 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
         client = McpClient(proc)
         handshake(client)
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 13, f"tools/list 应返回 13 个工具，实际 {len(tools)}")
+        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
         print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具")
 
         # 自动探测验证：未传 --game-dir/--workshop-dir，get_game_info 应定位到有效游戏目录，

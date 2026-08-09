@@ -949,6 +949,34 @@ public sealed class DefCatalogService
         return new ListByTypeResult { DefNames = paged, Total = total };
     }
 
+    /// <summary>列出数据库中全部已知 Def 类型（根元素名，忽略大小写去重并排序）；mod 过滤 + limit/offset 分页（limit=0 全量）。</summary>
+    public ListDefTypesResult ListDefTypes(string? mod = null, int limit = 0, int offset = 0, string? version = null)
+    {
+        var db = GetDatabase(version);
+        IEnumerable<string> types = db.DefNamesByType.Keys;
+
+        if (!string.IsNullOrWhiteSpace(mod))
+        {
+            var pack = MatchContentPack(db.ContentPacks, mod);
+            if (pack == null)
+            {
+                throw new ToolErrorException(
+                    "mod_not_found",
+                    $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                    hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+            }
+            // 仅保留存在该来源有效 Def 的类型。
+            types = types.Where(t => db.DefNamesByType[t].Any(n =>
+                db.EffectiveDefs.TryGetValue(n, out var d) && IsSamePack(d.Pack, pack)));
+        }
+
+        var list = types.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
+        var total = list.Count;
+        var skip = Math.Max(0, offset);
+        var paged = limit > 0 ? list.Skip(skip).Take(limit).ToList() : list.Skip(skip).ToList();
+        return new ListDefTypesResult { Types = paged, Total = total };
+    }
+
     /// <summary>解析指定 Def 的继承合并 XML（结果记忆化到 def.Resolved）。</summary>
     public XElement? GetResolvedXml(DefRecord def)
     {

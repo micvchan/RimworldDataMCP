@@ -499,6 +499,13 @@ public sealed record ListByTypeResult
     public required int Total { get; init; }
 }
 
+/// <summary>list_def_types 结果。</summary>
+public sealed record ListDefTypesResult
+{
+    public required List<string> Types { get; init; }
+    public required int Total { get; init; }
+}
+
 // ------------------------------------------------------------------
 // 本地化数据模型（阶段三）
 // ------------------------------------------------------------------

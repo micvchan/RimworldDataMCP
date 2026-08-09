@@ -579,6 +579,51 @@ public class DefCatalogServiceTests : IDisposable
     }
 
     // ------------------------------------------------------------------
+    // list_def_types
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void ListTypes_Listing_ModFilter_Paging_Errors()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """
+            <Defs>
+              <ThingDef><defName>a_knife</defName><label>A</label></ThingDef>
+              <RecipeDef><defName>r1</defName><label>R1</label></RecipeDef>
+            </Defs>
+            """);
+        var modB = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "ModB", "Author.B", "B");
+        WriteXml(_temp, modB, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>m_knife</defName><label>M</label></ThingDef></Defs>""");
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.B");
+
+        // 类型忽略大小写排序、去重。
+        var all = service.ListDefTypes();
+        Assert.Equal(2, all.Total);
+        Assert.Equal(new[] { "RecipeDef", "ThingDef" }, all.Types);
+
+        // mod 过滤（包名）。
+        var coreOnly = service.ListDefTypes(mod: "ludeon.rimworld");
+        Assert.Equal(2, coreOnly.Total);
+        Assert.Equal(new[] { "RecipeDef", "ThingDef" }, coreOnly.Types);
+
+        var modBOnly = service.ListDefTypes(mod: "Author.B");
+        Assert.Equal(1, modBOnly.Total);
+        Assert.Equal(new[] { "ThingDef" }, modBOnly.Types);
+
+        // limit/offset 分页。
+        var page = service.ListDefTypes(limit: 1, offset: 1);
+        Assert.Equal(2, page.Total);
+        Assert.Equal(new[] { "ThingDef" }, page.Types);
+
+        // mod_not_found。
+        var exMod = Assert.Throws<ToolErrorException>(() => service.ListDefTypes(mod: "nope"));
+        Assert.Equal("mod_not_found", exMod.Code);
+    }
+
+    // ------------------------------------------------------------------
     // 版本选择
     // ------------------------------------------------------------------
 

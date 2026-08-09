@@ -760,4 +760,58 @@ public class DefToolsTests : IDisposable
         Assert.Equal("invalid_argument", emptyType.RootElement.GetProperty("error").GetProperty("code").GetString());
         emptyType.Dispose();
     }
+
+    // ------------------------------------------------------------------
+    // list_def_types
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void ListDefTypes_List_ModFilter_Paging()
+    {
+        var json = ListDefTypesTool.ListDefTypes();
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.Equal(2, data.GetProperty("count").GetInt32());
+        Assert.Equal(2, data.GetProperty("total").GetInt32());
+        Assert.Equal(new[] { "RecipeDef", "ThingDef" },
+            data.GetProperty("types").EnumerateArray().Select(e => e.GetString()).ToArray());
+
+        // mod 过滤：仅保留存在该来源有效 Def 的类型。
+        var coreOnly = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "ludeon.rimworld"));
+        Assert.Equal(2, coreOnly.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+        coreOnly.Dispose();
+
+        // ModA 仅提供 MeleeWeapon_Knife（覆盖 Core）→ 只有 ThingDef。
+        var modAOnly = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "Author.ModA"));
+        var data2 = modAOnly.RootElement.GetProperty("data");
+        Assert.Equal(1, data2.GetProperty("count").GetInt32());
+        Assert.Equal(new[] { "ThingDef" },
+            data2.GetProperty("types").EnumerateArray().Select(e => e.GetString()).ToArray());
+        modAOnly.Dispose();
+
+        // 分页：limit=1, offset=1。
+        var page = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(limit: 1, offset: 1));
+        var data3 = page.RootElement.GetProperty("data");
+        Assert.Equal(1, data3.GetProperty("count").GetInt32());
+        Assert.Equal(2, data3.GetProperty("total").GetInt32());
+        Assert.Equal(new[] { "ThingDef" },
+            data3.GetProperty("types").EnumerateArray().Select(e => e.GetString()).ToArray());
+        page.Dispose();
+    }
+
+    [Fact]
+    public void ListDefTypes_Errors()
+    {
+        // mod 无效 → mod_not_found。
+        var badMod = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "nope"));
+        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+        badMod.Dispose();
+
+        // offset < 0 → invalid_argument。
+        var badOffset = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(offset: -1));
+        Assert.Equal("invalid_argument", badOffset.RootElement.GetProperty("error").GetProperty("code").GetString());
+        badOffset.Dispose();
+    }
 }

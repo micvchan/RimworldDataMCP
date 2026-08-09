@@ -8,7 +8,7 @@ RimworldDataServer is an MCP (Model Context Protocol) server for *RimWorld* that
 2. **Def data database**: Covers all Defs (XML) from "game data + local mods + Workshop mods", processes XML inheritance following the game's `Verse.XmlInheritance` semantics, and evaluates patch relevance with the same XPath evaluation the game uses (without applying patches). After building, it is persisted as a single SQLite cache file (`defdb.db`) and supports incremental updates at the granularity of individual XML files. Search always uses an in-memory path (initialization-first; search frequency is low, so no SQLite/FTS index is built).
 3. **Localization data**: Covers the `Languages` directories of all loaded content packs — **DefInjected** (per-defName injected Def field translations) and **Keyed** (key-value translations) — replicating the game's `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` semantics, persisted and incrementally updated together with `defdb.db`.
 
-Typical workflow: `get_game_info` / `list_mods` / `search_mods` to locate targets → `get_mod_info` to get assembly paths → DecompilerServer `load_assembly` for decompilation analysis; after `initialize_def_database` builds the Def database, `get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` retrieve Def and translation data.
+Typical workflow: `get_game_info` / `list_mods` / `search_mods` to locate targets → `get_mod_info` to get assembly paths → DecompilerServer `load_assembly` for decompilation analysis; after `initialize_def_database` builds the Def database, `get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_def_types` / `list_languages` / `find_translation` retrieve Def and translation data.
 
 ---
 
@@ -492,6 +492,29 @@ Arguments:
 
 Error codes: `type_not_found` (the database has no Defs of that type), `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
+#### `list_def_types`
+
+Lists all known Def types (root element names) present in the database, deduplicated case-insensitively and sorted case-insensitively, optionally filtered by source with `mod`, with `limit` (0=all, default 0) and `offset` pagination.
+
+Returned fields (inside `data`):
+
+| Field | Type | Description |
+|---|---|---|
+| `count` | int | Number of entries on this page |
+| `total` | int | Total number of types |
+| `types` | string[] | Def type list (deduplicated and sorted case-insensitively) |
+
+Arguments:
+
+| Argument | Default | Description |
+|---|---|---|
+| `mod` | `null` | Source filter (package ID or directory name); keeps only types that have at least one valid Def from that source |
+| `limit` | `0` | Maximum number of results (0=all, max 10000) |
+| `offset` | `0` | Number of entries to skip |
+| `version` | `current` | Target version |
+
+Error codes: `mod_not_found`, `invalid_version`, `game_version_unknown`.
+
 ### Localization Data
 
 #### `list_languages`
@@ -600,7 +623,7 @@ Test coverage: directory detection (including explicit-argument priority), game 
    - **Data addition**: add `ModA/Defs/NewWeapon.xml` (new def `MeleeWeapon_Machete`);
    - **Data removal**: delete `NewWeapon.xml`, then remove a def from Core's `ThingDefs_Weapons.xml`.
 
-   After each modification, restart the server (reusing the same cache directory) and verify that `initialize_def_database` reports `updateMode=incremental` with `changedFiles`/`addedFiles`/`removedFiles` correctly categorized, that `defCount` changes correctly, and that the query tools (`get_def_data` / `search_defs` text and xpath / `list_defs_by_type`) actually reflect the incremental results. The other read-only tests are covered by the real-environment smoke test and are not repeated here.
+   After each modification, restart the server (reusing the same cache directory) and verify that `initialize_def_database` reports `updateMode=incremental` with `changedFiles`/`addedFiles`/`removedFiles` correctly categorized, that `defCount` changes correctly, and that the query tools (`get_def_data` / `search_defs` text and xpath / `list_defs_by_type` / `list_def_types`) actually reflect the incremental results. The other read-only tests are covered by the real-environment smoke test and are not repeated here.
 2. **Real-environment smoke + performance checks** (read-only; does not modify any real game/mod/config files): start the server without `--game-dir`/`--workshop-dir` so it auto-detects the machine's real RimWorld install (Steam registry / libraryfolders.vdf / default candidate paths); first use `get_game_info` to verify auto-detection works (`detectionSource` should be an auto-detection source), then use real game data (`Data/` + local `Mods/` + Workshop + the real `ModsConfig.xml` active order) to verify all tools return reasonable results, and measure initialization (`forceRefresh` vs `cache-hit`), query, search, and XPath query performance (including the time comparison of first-time unified Defs document building / expression cache reuse).
 
 ### Running

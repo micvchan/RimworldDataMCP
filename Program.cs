@@ -18,12 +18,12 @@ public partial class Program
 
     核心概念（决定用哪组工具）：
     - Def 是 Rimworld 游戏数据的 XML 定义节点（如 ThingDef、RecipeDef），以 defName 唯一标识。游戏用 XML 继承（Verse.XmlInheritance）组织 Def：带 Name 属性的节点称为「模板」，具体 Def 通过 ParentName 引用模板，按全局 loadOrder 选择父节点并继承其内容（Inherit=False 整体替换、标量覆盖、li 追加、同名递归合并）。
-    - 同一 Def 有两种形态：「有效 Def」（继承合并后，数据完整）与「原始定义/模板」（继承前，未合并，数据不完整），两者用不同工具查询：get_def_data / search_defs / list_defs_by_type / get_def_patches 面向有效 Def；get_def_template / search_def_templates 面向原始定义/模板。若查到的 Def 数据不完整、与模板等价，说明拿到的是原始定义形态，应改用有效 Def 工具。
+    - 同一 Def 有两种形态：「有效 Def」（继承合并后，数据完整）与「原始定义/模板」（继承前，未合并，数据不完整），两者用不同工具查询：get_def_data / search_defs / list_defs_by_type / list_def_types / get_def_patches 面向有效 Def；get_def_template / search_def_templates 面向原始定义/模板。若查到的 Def 数据不完整、与模板等价，说明拿到的是原始定义形态，应改用有效 Def 工具。
     - get_def_patches 返回可能影响目标 Def 的补丁
 
     典型工作流：
     - 反编译 mod 代码：get_game_info 确认安装与版本 → list_mods（已激活概览）或 search_mods（按名称/正则定位）找到目标 mod → get_mod_info 取该 mod 在指定版本下实际加载的 *.dll 路径 → 交给 DecompilerServer 的 load_assembly(assemblyPath) 反编译分析。
-    - 查询 Def 数据：search_defs 按 defName/label/description（或 XPath 表达式）搜索有效 Def → get_def_data 查看继承合并后的完整 XML（injectTranslation=true 注入翻译）→ get_def_patches 查看可能影响它的补丁 → 需要未继承的原始定义时用 get_def_template / search_def_templates → 按类型枚举用 list_defs_by_type。
+    - 查询 Def 数据：search_defs 按 defName/label/description（或 XPath 表达式）搜索有效 Def → get_def_data 查看继承合并后的完整 XML（injectTranslation=true 注入翻译）→ get_def_patches 查看可能影响它的补丁 → 需要未继承的原始定义时用 get_def_template / search_def_templates → 按类型枚举用 list_defs_by_type → 列出全部已知 Def 类型用 list_def_types。
     - 查询翻译：list_languages 查看可用/激活语言 → find_translation 按字符串定位翻译所在文件（Keyed 键值对或 DefInjected 注入翻译），或直接在 get_def_data(injectTranslation=true) / search_defs 中获得翻译文本。
 
     约定与注意：
@@ -41,12 +41,12 @@ public partial class Program
 
         Core concepts (determine which set of tools to use):
         - A Def is an XML definition node of RimWorld game data (e.g. ThingDef, RecipeDef), uniquely identified by defName. The game organizes Defs with XML inheritance (Verse.XmlInheritance): nodes with a Name attribute are called "templates"; concrete Defs reference templates via ParentName; the parent is chosen by the global loadOrder and its content is inherited (Inherit=False replaces wholesale, scalars override, li items append, same-named nodes merge recursively).
-        - The same Def has two forms: the "valid Def" (post-inheritance merge, complete data) and the "raw definition/template" (pre-inheritance, unmerged, incomplete data). Different tools query each form: get_def_data / search_defs / list_defs_by_type / get_def_patches target valid Defs; get_def_template / search_def_templates target raw definitions/templates. If the Def data you retrieved is incomplete and equivalent to a template, you got the raw-definition form and should switch to the valid-Def tools.
+        - The same Def has two forms: the "valid Def" (post-inheritance merge, complete data) and the "raw definition/template" (pre-inheritance, unmerged, incomplete data). Different tools query each form: get_def_data / search_defs / list_defs_by_type / list_def_types / get_def_patches target valid Defs; get_def_template / search_def_templates target raw definitions/templates. If the Def data you retrieved is incomplete and equivalent to a template, you got the raw-definition form and should switch to the valid-Def tools.
         - get_def_patches returns patches that could affect the target Def.
 
         Typical workflows:
         - Decompile mod code: get_game_info to confirm the install and version → list_mods (active overview) or search_mods (locate by name/regex) to find the target mod → get_mod_info to get the *.dll paths the mod actually loads for the given version → hand them to DecompilerServer's load_assembly(assemblyPath) for decompilation analysis.
-        - Query Def data: search_defs to search valid Defs by defName/label/description (or an XPath expression) → get_def_data to view the complete post-inheritance-merge XML (injectTranslation=true injects translations) → get_def_patches to see patches that could affect it → when you need the uninherited raw definition use get_def_template / search_def_templates → enumerate by type with list_defs_by_type.
+        - Query Def data: search_defs to search valid Defs by defName/label/description (or an XPath expression) → get_def_data to view the complete post-inheritance-merge XML (injectTranslation=true injects translations) → get_def_patches to see patches that could affect it → when you need the uninherited raw definition use get_def_template / search_def_templates → enumerate by type with list_defs_by_type → list all known Def types with list_def_types.
         - Query translations: list_languages to see available/active languages → find_translation to locate the file containing a translation by string (Keyed key-value or DefInjected injected translations), or get translated text directly via get_def_data(injectTranslation=true) / search_defs.
 
         Conventions and notes:
