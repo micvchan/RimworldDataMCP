@@ -441,7 +441,7 @@ public sealed class DefCacheStore
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT folder_name, key, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path
+                SELECT folder_name, key, value, is_placeholder, line, pack_id, load_folder, file, file_path
                 FROM keyed WHERE version = $version
                 """;
             cmd.Parameters.AddWithValue("$version", version);
@@ -459,9 +459,9 @@ public sealed class DefCacheStore
                     IsPlaceholder = reader.GetInt32(3) != 0,
                     Line = reader.IsDBNull(4) ? null : reader.GetInt32(4),
                     Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
-                    LoadFolder = reader.GetString(7),
-                    File = reader.GetString(8),
-                    FilePath = reader.GetString(9)
+                    LoadFolder = reader.GetString(6),
+                    File = reader.GetString(7),
+                    FilePath = reader.GetString(8)
                 });
             }
         }
@@ -565,8 +565,7 @@ public sealed class DefCacheStore
     }
 
     /// <summary>重写该版本全部生效本地化（languages/language_dirs/keyed/def_injected）：
-    /// 以内存 LocalizationIndex 合并结果为准，替代 raw 贡献行 + SQL 窗口重算。folder_idx 由语言目录
-    /// 反推（该列只写不读，读路径不消费）。</summary>
+    /// 以内存 LocalizationIndex 合并结果为准，替代 raw 贡献行 + SQL 窗口重算。</summary>
     public void WriteLocalization(string version, LocalizationIndex loc)
     {
         lock (_gate)
@@ -810,7 +809,6 @@ public sealed class DefCacheStore
                     is_placeholder INTEGER NOT NULL,
                     line INTEGER,
                     pack_id TEXT NOT NULL,
-                    folder_idx INTEGER NOT NULL,
                     load_folder TEXT NOT NULL,
                     file TEXT NOT NULL,
                     file_path TEXT NOT NULL,
@@ -826,7 +824,6 @@ public sealed class DefCacheStore
                     is_placeholder INTEGER NOT NULL,
                     line INTEGER,
                     pack_id TEXT NOT NULL,
-                    folder_idx INTEGER NOT NULL,
                     load_folder TEXT NOT NULL,
                     file TEXT NOT NULL,
                     file_path TEXT NOT NULL,
@@ -1367,11 +1364,11 @@ public sealed class DefCacheStore
         using var keyed = conn.CreateCommand();
         keyed.Transaction = tx;
         keyed.CommandText = """
-            INSERT INTO keyed (version, folder_name, key, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path)
-            VALUES ($version, $folder_name, $key, $value, $is_placeholder, $line, $pack_id, $folder_idx, $load_folder, $file, $file_path)
+            INSERT INTO keyed (version, folder_name, key, value, is_placeholder, line, pack_id, load_folder, file, file_path)
+            VALUES ($version, $folder_name, $key, $value, $is_placeholder, $line, $pack_id, $load_folder, $file, $file_path)
             """;
         keyed.Parameters.AddWithValue("$version", version);
-        foreach (var p in new[] { "$folder_name", "$key", "$value", "$is_placeholder", "$line", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path" })
+        foreach (var p in new[] { "$folder_name", "$key", "$value", "$is_placeholder", "$line", "$pack_id", "$load_folder", "$file", "$file_path" })
             keyed.Parameters.AddWithValue(p, DBNull.Value);
         keyed.Prepare();
         foreach (var map in loc.KeyedByLang.Values)
@@ -1384,7 +1381,6 @@ public sealed class DefCacheStore
                 keyed.Parameters["$is_placeholder"].Value = e.IsPlaceholder ? 1 : 0;
                 keyed.Parameters["$line"].Value = (object?)e.Line ?? DBNull.Value;
                 keyed.Parameters["$pack_id"].Value = e.Pack.PackageId;
-                keyed.Parameters["$folder_idx"].Value = FolderIdxOf(e.Language, e.Pack, e.FilePath);
                 keyed.Parameters["$load_folder"].Value = e.LoadFolder;
                 keyed.Parameters["$file"].Value = e.File;
                 keyed.Parameters["$file_path"].Value = e.FilePath;
@@ -1395,11 +1391,11 @@ public sealed class DefCacheStore
         using var defInjected = conn.CreateCommand();
         defInjected.Transaction = tx;
         defInjected.CommandText = """
-            INSERT INTO def_injected (version, folder_name, def_type, def_name, field, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path)
-            VALUES ($version, $folder_name, $def_type, $def_name, $field, $value, $is_placeholder, $line, $pack_id, $folder_idx, $load_folder, $file, $file_path)
+            INSERT INTO def_injected (version, folder_name, def_type, def_name, field, value, is_placeholder, line, pack_id, load_folder, file, file_path)
+            VALUES ($version, $folder_name, $def_type, $def_name, $field, $value, $is_placeholder, $line, $pack_id, $load_folder, $file, $file_path)
             """;
         defInjected.Parameters.AddWithValue("$version", version);
-        foreach (var p in new[] { "$folder_name", "$def_type", "$def_name", "$field", "$value", "$is_placeholder", "$line", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path" })
+        foreach (var p in new[] { "$folder_name", "$def_type", "$def_name", "$field", "$value", "$is_placeholder", "$line", "$pack_id", "$load_folder", "$file", "$file_path" })
             defInjected.Parameters.AddWithValue(p, DBNull.Value);
         defInjected.Prepare();
         foreach (var map in loc.DefInjectedByLang.Values)
@@ -1414,25 +1410,12 @@ public sealed class DefCacheStore
                 defInjected.Parameters["$is_placeholder"].Value = e.IsPlaceholder ? 1 : 0;
                 defInjected.Parameters["$line"].Value = (object?)e.Line ?? DBNull.Value;
                 defInjected.Parameters["$pack_id"].Value = e.Pack.PackageId;
-                defInjected.Parameters["$folder_idx"].Value = FolderIdxOf(e.Language, e.Pack, e.FilePath);
                 defInjected.Parameters["$load_folder"].Value = e.LoadFolder;
                 defInjected.Parameters["$file"].Value = e.File;
                 defInjected.Parameters["$file_path"].Value = e.FilePath;
                 defInjected.ExecuteNonQuery();
             }
         }
-    }
-
-    /// <summary>由语言目录反推生效条目的 folder_idx（目录路径为文件路径前缀；该列只写不读，找不到回退 0）。</summary>
-    private static int FolderIdxOf(LanguageRecord lang, ContentPack pack, string filePath)
-    {
-        foreach (var d in lang.Dirs)
-        {
-            if (d.Pack.PackageId == pack.PackageId
-                && filePath.StartsWith(d.Path, StringComparison.OrdinalIgnoreCase))
-                return d.FolderIdx;
-        }
-        return 0;
     }
 
     private static int CountKeyedEntries(LocalizationIndex loc)
