@@ -1,5 +1,10 @@
 name: Release
 
+# 触发方式：创建 v* 标签并推送（本地命令示例）
+#   git tag v1.0.0
+#   git push origin master --tags
+# 注意：标签版本必须与 RimworldDataServer.csproj 中的 <Version> 一致，否则 verify 任务会失败。
+
 on:
   push:
     tags:
