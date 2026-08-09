@@ -12,6 +12,9 @@ public sealed record XpathDefNode
     /// <summary>defName（模板节点为 null）。</summary>
     public string? DefName { get; init; }
 
+    /// <summary>模板 Name（纯 Def 节点为 null）。</summary>
+    public string? Name { get; init; }
+
     /// <summary>根元素名（Def 类型，如 ThingDef）。</summary>
     public required string Type { get; init; }
 
@@ -40,6 +43,9 @@ public sealed record XpathMatchResult
     /// <summary>命中 defName 集合（忽略大小写去重）。</summary>
     public required HashSet<string> DefNames { get; init; }
 
+    /// <summary>命中模板 Name 集合（忽略大小写去重）。</summary>
+    public required HashSet<string> TemplateNames { get; init; }
+
     /// <summary>命中类型集合（忽略大小写去重）。</summary>
     public required HashSet<string> Types { get; init; }
 
@@ -60,7 +66,7 @@ public sealed class XpathAnalyzer
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly XmlDocument _document = new();
-    private readonly Dictionary<XmlNode, (string? DefName, string Type)> _nodeInfo =
+    private readonly Dictionary<XmlNode, (string? DefName, string? Name, string Type)> _nodeInfo =
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, HashSet<string>> _defNamesByType = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, XPathExpression> _compiled = new();
@@ -88,7 +94,7 @@ public sealed class XpathAnalyzer
                 continue; // 损坏节点跳过
             }
             _document.DocumentElement!.AppendChild(imported);
-            _nodeInfo[imported] = (node.DefName, node.Type);
+            _nodeInfo[imported] = (node.DefName, node.Name, node.Type);
             if (node.DefName == null) continue;
             if (!_defNamesByType.TryGetValue(node.Type, out var set))
             {
@@ -112,6 +118,7 @@ public sealed class XpathAnalyzer
     public XpathMatchResult Match(string xpath)
     {
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var hasPredicate = DefNamePredicateRegex.IsMatch(xpath);
 
@@ -140,6 +147,7 @@ public sealed class XpathAnalyzer
                     var info = ResolveTopLevelInfo(node);
                     if (info == null) continue;
                     if (info.Value.DefName != null) defNames.Add(info.Value.DefName);
+                    if (info.Value.Name != null) templateNames.Add(info.Value.Name);
                     types.Add(info.Value.Type);
                 }
             }
@@ -154,6 +162,7 @@ public sealed class XpathAnalyzer
             IsValid = true,
             MatchedNodeCount = count,
             DefNames = defNames,
+            TemplateNames = templateNames,
             Types = types,
             HasDefNamePredicate = hasPredicate
         };
@@ -165,12 +174,13 @@ public sealed class XpathAnalyzer
             IsValid = false,
             MatchedNodeCount = 0,
             DefNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            TemplateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             Types = new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             HasDefNamePredicate = hasPredicate
         };
 
     /// <summary>从匹配节点向上找到 &lt;Defs&gt; 直接子节点（或根自身），查身份表。</summary>
-    private (string? DefName, string Type)? ResolveTopLevelInfo(XmlNode node)
+    private (string? DefName, string? Name, string Type)? ResolveTopLevelInfo(XmlNode node)
     {
         var cur = node;
         // 停在父节点为 <Defs>（其父为 XmlDocument）或父为文档的节点。

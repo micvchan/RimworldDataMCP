@@ -6,7 +6,7 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新与 FTS5 搜索加速。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
-典型工作流：`get_game_info` / `get_user_data_dir` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_patches` / `search_defs` / `list_defs_by_type` / `find_keyed_translation` 检索 Def 与翻译数据。
+典型工作流：`get_game_info` / `get_user_data_dir` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `find_keyed_translation` 检索 Def 与翻译数据。
 
 ---
 
@@ -228,23 +228,73 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `get_def_data`
 
-按 `defName` 或模板 `Name` 查询 Def（二选一，互斥必填）。
+按 `defName` 查询单个 Def 的**继承合并后**完整 XML（必填参数 `defName`）。
 
 - `defName` 模式：返回**已继承**（按 `ParentName` 合并父节点后）的完整 Def XML，以及 `parentName`、`parentChain`（最根祖先在前）、`inheritanceDepth`（ParentName 跳数）、`type`、来源 mod（packageId/name/directoryName/source/path）、文件（相对 `file` 与绝对 `filePath`）、`label`、`isAbstract`、`patchCount`（defName 精确命中的补丁操作数）、`typeLevelPatchCount`（类型级命中数）、`definingSources`（多于一个来源时列出）、`xml`（继承后的完整 XML）。`injectTranslation=true` 时 `xml` 为注入翻译后的结果（按 `language` 指定语言，默认激活语言，缺翻译回退默认语言 English，响应附 `translationLanguage`）。
-- `name` 模式：按模板 `Name` 查询，返回**未继承**的原始 XML。同名模板跨 mod 可重复（游戏允许），返回 `templates` 数组（每个含 name、type、来源 mod、file/filePath、isAbstract、xml）与 `count`。
 
 参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `defName` | — | Def 名称（与 `name` 二选一） |
-| `name` | — | 模板 `Name`（与 `defName` 二选一） |
-| `type` | `null` | 可选的 Def 类型（defName/name 模式消歧，与命中项类型不匹配时视为未找到） |
+| `defName` | — | Def 名称（必填） |
+| `type` | `null` | 可选的 Def 类型（defName 模式消歧，与命中项类型不匹配时视为未找到） |
 | `version` | `current` | 目标版本 |
-| `injectTranslation` | `false` | `true` 时返回注入翻译后的 XML（DefInjected 标量字段覆盖，缺失元素补齐）；仅 defName 模式生效 |
+| `injectTranslation` | `false` | `true` 时返回注入翻译后的 XML（DefInjected 标量字段覆盖，缺失元素补齐） |
 | `language` | `active` | 注入所用语言（friendlyNameEnglish）；省略或 `"active"` 使用激活语言 |
 
-错误码：`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`name_not_found`（name 模式无匹配）、`invalid_version`、`game_version_unknown`。
+错误码：`def_not_found`（无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+
+查询模板请用 [`get_def_template`](#get_def_template)；模板搜索用 [`search_def_templates`](#search_def_templates)。
+
+#### `get_def_template`
+
+按模板 `Name` 或 Def 的 `defName` 查询**继承前（未继承）**的原始 XML（二选一，互斥必填）。继承前的具体 Def 与模板一样数据不完整（未合并父节点），故统一视为「模板」数据集。
+
+- `name` 模式：按模板 `Name` 查询（模板为带 `Name` 属性的节点；同名模板跨 mod 可重复，游戏允许）。
+- `defName` 模式：按 `defName` 查询，返回全部同名 Def 的继承前原始 XML（同一 defName 有多个来源时全部返回，按 loadOrder 升序）。
+
+两种模式响应统一为 `templates` 数组（每个含 `name`、`defName`（缺则省略）、`type`、`isAbstract`、来源 mod（packageId/name/directoryName/source/path）、`file`/`filePath`、`xml` 原始未继承 XML）与 `count`。
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `name` | — | 模板 `Name`（与 `defName` 二选一） |
+| `defName` | — | Def 的 `defName`（与 `name` 二选一；返回继承前原始 XML） |
+| `type` | `null` | 可选的 Def 类型（与模板/Def 类型不匹配时视为未找到） |
+| `version` | `current` | 目标版本 |
+
+错误码：`name_not_found`（name 模式无匹配，hints 指向 `search_def_templates`）、`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+
+#### `search_def_templates`
+
+按 `defName`/模板 `Name` 或有效 label 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label 为继承后有效 label（节点有 defName 时使用翻译文本，`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。搜索为内存实现。
+
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[label=\"base\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+
+匹配度：defName/Name 精确 100 > 前缀 80 > 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30。
+
+```json
+{ "status": "ok", "data": {
+  "count": 1, "totalMatches": 1,
+  "results": [{ "defName": "MeleeWeapon_Knife", "name": null, "type": "ThingDef", "label": "mod knife",
+                "packageId": "Author.ModA", "matchScore": 100 }] } }
+```
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `query` | — | 搜索词（必填）：`regex=true` 时为正则表达式；`xpath=true` 时为 XPath 1.0 表达式 |
+| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath=true` 时忽略） |
+| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索原始节点（true 时忽略 regex/type/language） |
+| `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
+| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
+| `limit` | `10` | 返回条数上限（1–100） |
+| `version` | `current` | 目标版本 |
+| `language` | `active` | 搜索所用语言（friendlyNameEnglish；`xpath=true` 时忽略） |
+
+错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`language_not_found`（`language` 无匹配）、`invalid_version`、`game_version_unknown`。
 
 #### `get_def_patches`
 

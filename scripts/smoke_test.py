@@ -709,14 +709,14 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           f"depth={d['inheritanceDepth']} label={d.get('label')} patchCount={d['patchCount']} "
           f"typeLevel={d['typeLevelPatchCount']} 耗时={ms:.0f}ms")
 
-    # --- get_def_data（name 模板模式：用 defName 的父节点名动态推导，保证真实数据可用）---
+    # --- get_def_template（用 defName 的父节点名动态推导，保证真实数据可用）---
     parent_name = d["parentName"]
-    (t, ms) = measure(f"get_def_data(name={parent_name})", perf,
-                      lambda: ok(call_tool(client, "get_def_data", {"name": parent_name}), "get_def_data(name)"))
+    (t, ms) = measure(f"get_def_template(name={parent_name})", perf,
+                      lambda: ok(call_tool(client, "get_def_template", {"name": parent_name}), "get_def_template(name)"))
     check(t["count"] >= 1, f"模板 {parent_name} 应至少 1 个")
     check(t["templates"][0]["name"] == parent_name, "模板 name 应匹配")
     check(t["templates"][0].get("xml"), "模板 xml 应为未继承原始 XML")
-    print(f"[ok] get_def_data(name={parent_name}) count={t['count']} 耗时={ms:.0f}ms")
+    print(f"[ok] get_def_template(name={parent_name}) count={t['count']} 耗时={ms:.0f}ms")
 
     # --- get_def_data 错误路径 ---
     (e, _) = measure("get_def_data(defName=不存在) 错误路径", perf,
@@ -763,6 +763,17 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
 
     # --- search_defs：xpath 模式（正确性 + 性能：首次文档构建 / warm 求值对比）---
     xpath_perf_queries(client, perf, d["mod"]["packageId"])
+
+    # --- search_def_templates：轻量冒烟（Name 文本搜索）---
+    (st, ms_st) = measure('search_def_templates(query="Base")', perf,
+                          lambda: ok(call_tool(client, "search_def_templates", {"query": "Base"}),
+                                     "search_def_templates"))
+    check(isinstance(st.get("count"), int) and st.get("count", 0) >= 0,
+          "search_def_templates count 应为非负整数")
+    check(isinstance(st.get("totalMatches"), int) and st.get("totalMatches", 0) >= 0,
+          "search_def_templates totalMatches 应为非负整数")
+    print(f"[ok] search_def_templates(query=Base) count={st.get('count')} "
+          f"totalMatches={st.get('totalMatches')} 耗时={ms_st:.0f}ms")
 
     # --- list_defs_by_type ---
     (l, ms) = measure('list_defs_by_type(type=ThingDef, limit=5)', perf,

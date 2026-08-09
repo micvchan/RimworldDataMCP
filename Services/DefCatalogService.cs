@@ -254,7 +254,22 @@ public sealed class DefCatalogService
         throw new ToolErrorException(
             "name_not_found",
             $"未找到模板: '{name}'。可先用 search_defs 搜索。",
-            hints: new[] { new ToolErrorHint("search_defs", new { query = name }, "按名称搜索 Def 与模板") });
+            hints: new[] { new ToolErrorHint("search_def_templates", new { query = name }, "按名称搜索模板") });
+    }
+
+    /// <summary>按 defName（忽略大小写）返回全部同名 Def 的原始（继承前）记录（含全来源）；未找到抛 def_not_found。</summary>
+    public IReadOnlyList<DefRecord> GetDefsByDefName(string defName, string? version = null)
+    {
+        if (string.IsNullOrWhiteSpace(defName))
+            throw new ArgumentException("defName 不能为空。", nameof(defName));
+
+        var db = GetDatabase(version);
+        if (db.DefsByDefName.TryGetValue(defName, out var list)) return list;
+
+        throw new ToolErrorException(
+            "def_not_found",
+            $"未找到 Def: '{defName}'。可先用 search_defs 搜索。",
+            hints: new[] { new ToolErrorHint("search_defs", new { query = defName }, "按名称搜索 Def") });
     }
 
     /// <summary>
@@ -360,6 +375,87 @@ public sealed class DefCatalogService
         };
     }
 
+    /// <summary>
+    /// 直接用 XPath 1.0 在统一 Defs 文档（游戏式 SelectNodes）上检索原始节点（模板或继承前 Def），
+    /// 可命中单个或多个（含 @Name/defName 谓词与基于任意 XML 元素的谓词，如 Defs/ThingDef[@Name="BaseMeleeWeapon"]、
+    /// Defs/ThingDef[defName="Knife"]）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。
+    /// mod 非空时对命中结果后置过滤来源。无效 xpath 抛 invalid_xpath；未命中任何节点时返回空结果（Total=0）。
+    /// </summary>
+    public TemplateXpathQueryResult QueryTemplatesByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
+    {
+        if (string.IsNullOrWhiteSpace(xpath))
+            throw new ArgumentException("xpath 不能为空。", nameof(xpath));
+
+        var db = GetDatabase(version);
+        var analyzer = GetOrCreateAnalyzer(db);
+        var result = analyzer.Match(xpath.Trim());
+        if (!result.IsValid)
+        {
+            throw new ToolErrorException(
+                "invalid_xpath",
+                $"XPath 无效: {xpath}。",
+                hints: new[]
+                {
+                    new ToolErrorHint("search_def_templates", new { query = "Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath = true }, "示例 xpath"),
+                    new ToolErrorHint("search_def_templates", new { query = "Defs/ThingDef[defName=\"Knife\"]", xpath = true }, "按 defName 的 xpath 示例")
+                });
+        }
+
+        ContentPack? modPack = null;
+        if (!string.IsNullOrWhiteSpace(mod))
+        {
+            modPack = MatchContentPack(db.ContentPacks, mod);
+            if (modPack == null)
+            {
+                throw new ToolErrorException(
+                    "mod_not_found",
+                    $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                    hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+            }
+        }
+
+        var nodes = new List<RawDefNode>();
+        // defName 命中 → 全部同 defName 的原始 Def 记录（全来源）。
+        foreach (var defName in result.DefNames)
+        {
+            if (!db.DefsByDefName.TryGetValue(defName, out var list)) continue;
+            foreach (var def in list)
+            {
+                if (modPack != null && !IsSamePack(def.Pack, modPack)) continue;
+                nodes.Add(ToRaw(def));
+            }
+        }
+        // Name 命中 → 仅 Name-only 模板（兼作 Def 的节点已由 defName 分支覆盖，避免重复）。
+        foreach (var name in result.TemplateNames)
+        {
+            if (!db.TemplatesByName.TryGetValue(name, out var list)) continue;
+            foreach (var t in list)
+            {
+                if (t.DefName != null) continue;
+                if (modPack != null && !IsSamePack(t.Pack, modPack)) continue;
+                nodes.Add(ToRaw(t));
+            }
+        }
+
+        nodes.Sort((a, b) =>
+        {
+            var byId = string.Compare(a.DefName ?? a.Name, b.DefName ?? b.Name, StringComparison.OrdinalIgnoreCase);
+            if (byId != 0) return byId;
+            return string.Compare(a.File, b.File, StringComparison.OrdinalIgnoreCase);
+        });
+
+        var clampedLimit = Math.Clamp(limit, 0, 50);
+        var clampedOffset = Math.Max(0, offset);
+        return new TemplateXpathQueryResult
+        {
+            Nodes = clampedLimit == 0
+                ? nodes.Skip(clampedOffset).ToList()
+                : nodes.Skip(clampedOffset).Take(clampedLimit).ToList(),
+            Total = nodes.Count,
+            MatchedNodeCount = result.MatchedNodeCount
+        };
+    }
+
     /// <summary>取数据库的游戏式 XPath 分析器（统一 Defs 文档），惰性构建并缓存到 db。</summary>
     private static XpathAnalyzer GetOrCreateAnalyzer(DefDatabase db)
     {
@@ -383,6 +479,7 @@ public sealed class DefCatalogService
             nodes.Add(new XpathDefNode
             {
                 DefName = def.DefName,
+                Name = def.Name,
                 Type = def.Type,
                 RawXml = def.RawXml,
                 LoadOrder = def.Pack.LoadOrder,
@@ -396,6 +493,7 @@ public sealed class DefCatalogService
             nodes.Add(new XpathDefNode
             {
                 DefName = null,
+                Name = template.Name,
                 Type = template.Type,
                 RawXml = template.RawXml,
                 LoadOrder = template.Pack.LoadOrder,
@@ -460,6 +558,158 @@ public sealed class DefCatalogService
         LastSearchMode = "memory";
         return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
     }
+
+    /// <summary>
+    /// 搜索原始节点（模板 + 继承前 Def）：按 defName/Name 标识符（精确 100 / 前缀 80 / 包含 60，二者取高）
+    /// 与有效 label（精确 50 / 前缀 40 / 包含 30，节点有 defName 时 label 为翻译文本）评分，type/mod 过滤，
+    /// 按分数降序（同分按标识符字典序，再按 label）。regex=true 时按正则匹配 defName/Name/label（各 50 分）。
+    /// 内存实现（原始节点规模远小于 Def，无需 SQLite 加速）。
+    /// </summary>
+    public TemplateSearchResult SearchTemplates(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null, int offset = 0)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            throw new ArgumentException("query 不能为空。", nameof(query));
+
+        var db = GetDatabase(version);
+        var lang = ResolveLanguage(version, language);
+
+        ContentPack? modPack = null;
+        if (!string.IsNullOrWhiteSpace(mod))
+        {
+            modPack = MatchContentPack(db.ContentPacks, mod);
+            if (modPack == null)
+            {
+                throw new ToolErrorException(
+                    "mod_not_found",
+                    $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                    hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+            }
+        }
+
+        var clampedLimit = Math.Clamp(limit, 0, 50);
+        var clampedOffset = Math.Max(0, offset);
+        var results = new List<TemplateSearchMatch>();
+
+        if (useRegex)
+        {
+            Regex regex;
+            try
+            {
+                regex = new Regex(query, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ToolErrorException(
+                    "invalid_regex",
+                    $"正则表达式无效: {query}",
+                    ex.Message,
+                    hints: new[] { new ToolErrorHint("search_def_templates", new { regex = false, query }, "关闭 regex 按普通文本匹配") });
+            }
+
+            foreach (var node in EnumerateRawNodes(db))
+            {
+                if (!MatchesTypeAndMod(node, type, modPack)) continue;
+                var score = 0;
+                if (node.DefName != null && regex.IsMatch(node.DefName)) score = Math.Max(score, 50);
+                if (node.Name != null && regex.IsMatch(node.Name)) score = Math.Max(score, 50);
+                var label = TranslatedRawLabel(node, lang, db.Localization);
+                if (label != null && regex.IsMatch(label)) score = Math.Max(score, 50);
+                if (score > 0) results.Add(new TemplateSearchMatch(node, score));
+            }
+        }
+        else
+        {
+            foreach (var node in EnumerateRawNodes(db))
+            {
+                if (!MatchesTypeAndMod(node, type, modPack)) continue;
+                var score = ScoreRawTranslated(node, query, lang, db.Localization);
+                if (score > 0) results.Add(new TemplateSearchMatch(node, score));
+            }
+        }
+
+        results.Sort((a, b) =>
+        {
+            var byScore = b.Score.CompareTo(a.Score);
+            if (byScore != 0) return byScore;
+            var byId = string.Compare(a.Node.DefName ?? a.Node.Name, b.Node.DefName ?? b.Node.Name, StringComparison.OrdinalIgnoreCase);
+            if (byId != 0) return byId;
+            return string.Compare(a.Node.Label ?? string.Empty, b.Node.Label ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        });
+
+        return new TemplateSearchResult
+        {
+            Items = clampedLimit == 0
+                ? results.Skip(clampedOffset).ToList()
+                : results.Skip(clampedOffset).Take(clampedLimit).ToList(),
+            Total = results.Count
+        };
+    }
+
+    /// <summary>原始节点全集：全部 Def（含全来源） + Name-only 模板（兼作 Def 的节点以 Def 记录计，避免重复）。</summary>
+    private static IEnumerable<RawDefNode> EnumerateRawNodes(DefDatabase db)
+    {
+        foreach (var def in db.Defs) yield return ToRaw(def);
+        foreach (var t in db.Templates)
+        {
+            if (t.DefName != null) continue;
+            yield return ToRaw(t);
+        }
+    }
+
+    private static RawDefNode ToRaw(DefRecord def) => new()
+    {
+        Name = def.Name,
+        DefName = def.DefName,
+        Type = def.Type,
+        Label = def.Label,
+        Pack = def.Pack,
+        File = def.File,
+        FilePath = def.FilePath,
+        IsAbstract = def.IsAbstract,
+        RawXml = def.RawXml
+    };
+
+    private static RawDefNode ToRaw(TemplateRecord t) => new()
+    {
+        Name = t.Name,
+        DefName = t.DefName,
+        Type = t.Type,
+        Label = t.Label,
+        Pack = t.Pack,
+        File = t.File,
+        FilePath = t.FilePath,
+        IsAbstract = t.IsAbstract,
+        RawXml = t.RawXml
+    };
+
+    /// <summary>原始节点非正则评分：defName/Name 标识符 100/80/60（取高），label 50/40/30。</summary>
+    private static int ScoreRawTranslated(RawDefNode node, string query, LanguageRecord? lang, LocalizationIndex loc)
+    {
+        var best = Math.Max(ScoreIdentifier(node.DefName, query), ScoreIdentifier(node.Name, query));
+
+        var label = TranslatedRawLabel(node, lang, loc);
+        if (label != null)
+        {
+            if (label.Equals(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 50);
+            else if (label.StartsWith(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 40);
+            else if (label.Contains(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 30);
+        }
+        return best;
+    }
+
+    /// <summary>标识符评分：精确 100 / 前缀 80 / 包含 60；空返回 0。</summary>
+    private static int ScoreIdentifier(string? id, string query)
+    {
+        if (string.IsNullOrEmpty(id)) return 0;
+        if (id.Equals(query, StringComparison.OrdinalIgnoreCase)) return 100;
+        if (id.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 80;
+        if (id.Contains(query, StringComparison.OrdinalIgnoreCase)) return 60;
+        return 0;
+    }
+
+    private static bool MatchesTypeAndMod(RawDefNode node, string? type, ContentPack? modPack)
+        => (string.IsNullOrWhiteSpace(type) || string.Equals(node.Type, type, StringComparison.OrdinalIgnoreCase))
+           && (modPack == null || IsSamePack(node.Pack, modPack));
 
     /// <summary>搜索用语言 folderName 列表：目标语言 + 默认语言（去重；无语言时为空）。</summary>
     private static List<string> SearchLangFolderNames(LanguageRecord? lang, LocalizationIndex loc)
@@ -575,9 +825,12 @@ public sealed class DefCatalogService
 
     /// <summary>回退链取注入字段：目标语言注入 → 默认语言注入 → null（占位视为缺失）。</summary>
     private static string? GetInjectedField(DefRecord def, string field, LanguageRecord? lang, LocalizationIndex loc)
+        => GetInjectedField(def.Type, def.DefName, field, lang, loc);
+
+    private static string? GetInjectedField(string type, string defName, string field, LanguageRecord? lang, LocalizationIndex loc)
     {
         if (lang == null) return null;
-        var key = (def.Type, def.DefName, field);
+        var key = (type, defName, field);
         if (loc.DefInjectedByLang.TryGetValue(lang.FolderName.ToLowerInvariant(), out var target)
             && target.TryGetValue(key, out var e) && !e.IsPlaceholder)
             return e.Value;
@@ -677,6 +930,17 @@ public sealed class DefCatalogService
         var lang = ResolveLanguage(version, language);
         return (TranslatedLabel(def, lang, db.Localization), TranslatedDescription(def, lang, db.Localization));
     }
+
+    /// <summary>原始节点的翻译后有效 label：节点有 defName 时用注入翻译回退链（目标语言 → 默认语言 → 原始值）；Name-only 模板用继承后原始 label。</summary>
+    public string? GetTranslatedRawLabel(RawDefNode node, string? version, string? language)
+    {
+        var db = GetDatabase(version);
+        var lang = ResolveLanguage(version, language);
+        return TranslatedRawLabel(node, lang, db.Localization);
+    }
+
+    private static string? TranslatedRawLabel(RawDefNode node, LanguageRecord? lang, LocalizationIndex loc)
+        => node.DefName != null ? (GetInjectedField(node.Type, node.DefName, "label", lang, loc) ?? node.Label) : node.Label;
 
     /// <summary>
     /// 解析语言：显式 language 参数（friendlyNameEnglish，忽略大小写）优先；否则激活语言

@@ -10,6 +10,10 @@ public class XpathAnalyzerTests
     private static XpathDefNode Def(string defName, string innerXml = "", string type = "ThingDef")
         => new() { DefName = defName, Type = type, RawXml = $"<{type}><defName>{defName}</defName>{innerXml}</{type}>" };
 
+    /// <summary>仅 Name 模板节点（Name 为根元素属性，与游戏模板数据一致）。</summary>
+    private static XpathDefNode Template(string name, string innerXml = "", string type = "ThingDef")
+        => new() { Name = name, Type = type, RawXml = $"<{type} Name=\"{name}\">{innerXml}</{type}>" };
+
     private static XpathAnalyzer Analyzer(params XpathDefNode[] nodes) => new(nodes);
 
     // ------------------------------------------------------------------
@@ -178,6 +182,67 @@ public class XpathAnalyzerTests
         Assert.True(r.IsValid);
         Assert.Single(r.DefNames);
         Assert.Contains("Y", r.DefNames);
+    }
+
+    // ------------------------------------------------------------------
+    // 模板 Name 跟踪
+    // ------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("""Defs/ThingDef[@Name="BaseMeleeWeapon"]""")]
+    [InlineData("""Defs/ThingDef[@Name='BaseMeleeWeapon']""")]
+    public void Match_NameOnlyTemplate_NamePredicate(string xpath)
+    {
+        var analyzer = Analyzer(Template("BaseMeleeWeapon", "<label>base melee</label>"));
+        var r = analyzer.Match(xpath);
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Empty(r.DefNames);
+        Assert.Contains("BaseMeleeWeapon", r.TemplateNames);
+    }
+
+    [Fact]
+    public void Match_DefWithName_PopulatesBothDefAndTemplateNames()
+    {
+        // 同一节点既是 Def 又有模板 Name。
+        var analyzer = Analyzer(new XpathDefNode
+        {
+            DefName = "Knife",
+            Name = "BaseMeleeWeapon",
+            Type = "ThingDef",
+            RawXml = """<ThingDef Name="BaseMeleeWeapon"><defName>Knife</defName></ThingDef>"""
+        });
+        var r = analyzer.Match("""Defs/ThingDef[@Name="BaseMeleeWeapon"]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Contains("Knife", r.DefNames);
+        Assert.Contains("BaseMeleeWeapon", r.TemplateNames);
+    }
+
+    [Fact]
+    public void Match_PureDef_TemplateNamesEmpty()
+    {
+        var analyzer = Analyzer(Def("Knife"));
+        var r = analyzer.Match("""Defs/ThingDef[defName="Knife"]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Contains("Knife", r.DefNames);
+        Assert.Empty(r.TemplateNames);
+    }
+
+    [Fact]
+    public void Match_Template_ElementPredicate()
+    {
+        var analyzer = Analyzer(Template("BaseMeleeWeapon", "<label>base knife</label>"));
+        var r = analyzer.Match("""Defs/ThingDef[label="base knife"]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Empty(r.DefNames);
+        Assert.Contains("BaseMeleeWeapon", r.TemplateNames);
     }
 
     // ------------------------------------------------------------------

@@ -426,6 +426,57 @@ public sealed record SearchResult
 
 public sealed record DefSearchMatch(DefRecord Def, int Score);
 
+/// <summary>
+/// 继承前的原始节点（未合并父节点）：带 Name 属性的模板 或 带 defName 的具体 Def。
+/// search_def_templates / get_def_template 统一以此作为「模板」数据集（继承前数据均不完整）。
+/// </summary>
+public sealed record RawDefNode
+{
+    /// <summary>模板 Name 属性（纯 Def 节点为 null）。</summary>
+    public string? Name { get; init; }
+
+    /// <summary>defName（Name-only 模板为 null）。</summary>
+    public string? DefName { get; init; }
+
+    public required string Type { get; init; }
+
+    /// <summary>有效 label（最近祖先优先，构建时计算）。</summary>
+    public string? Label { get; init; }
+
+    public required ContentPack Pack { get; init; }
+
+    public required string File { get; init; }
+
+    public required string FilePath { get; init; }
+
+    public required bool IsAbstract { get; init; }
+
+    /// <summary>节点原始（未继承）XML。</summary>
+    public required string RawXml { get; init; }
+}
+
+/// <summary>search_def_templates 结果。</summary>
+public sealed record TemplateSearchResult
+{
+    public required List<TemplateSearchMatch> Items { get; init; }
+    public required int Total { get; init; }
+}
+
+public sealed record TemplateSearchMatch(RawDefNode Node, int Score);
+
+/// <summary>search_def_templates 的 xpath 模式结果（游戏式 SelectNodes 命中原始节点）。</summary>
+public sealed record TemplateXpathQueryResult
+{
+    /// <summary>命中且通过 mod 后置过滤后的原始节点（模板或继承前 Def；按标识符忽略大小写排序，已按 limit 截断）。</summary>
+    public required List<RawDefNode> Nodes { get; init; }
+
+    /// <summary>过滤后总数（未截断）。</summary>
+    public required int Total { get; init; }
+
+    /// <summary>xpath 原始匹配节点数（含非 def/模板节点）。</summary>
+    public required int MatchedNodeCount { get; init; }
+}
+
 /// <summary>find_keyed_translation 结果项。</summary>
 public sealed record KeyedSearchMatch(KeyedEntry Entry, int Score);
 
