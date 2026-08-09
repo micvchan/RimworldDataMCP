@@ -268,17 +268,17 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `search_def_templates`
 
-按 `defName`/模板 `Name` 或有效 label 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label 为继承后有效 label（节点有 defName 时使用翻译文本，`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。搜索为内存实现。
+按 `defName`/模板 `Name`/`ParentName` 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则匹配 defName/Name/ParentName），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。**不匹配 label**：模板不一定有 label，且翻译注入发生在模板继承之后，故 label 与语言无意义。搜索为内存实现。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[label=\"base\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
 
-匹配度：defName/Name 精确 100 > 前缀 80 > 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30。
+匹配度：defName/Name/ParentName 精确 100 > 前缀 80 > 包含 60。
 
 ```json
 { "status": "ok", "data": {
   "count": 1, "totalMatches": 1,
-  "results": [{ "defName": "MeleeWeapon_Knife", "name": null, "type": "ThingDef", "label": "mod knife",
-                "packageId": "Author.ModA", "matchScore": 100 }] } }
+  "results": [{ "defName": "MeleeWeapon_Knife", "name": null, "parentName": "BaseMeleeWeapon",
+                "type": "ThingDef", "label": "mod knife", "packageId": "Author.ModA", "matchScore": 100 }] } }
 ```
 
 参数：
@@ -287,14 +287,13 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `query` | — | 搜索词（必填）：`regex=true` 时为正则表达式；`xpath=true` 时为 XPath 1.0 表达式 |
 | `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath=true` 时忽略） |
-| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索原始节点（true 时忽略 regex/type/language） |
+| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索原始节点（true 时忽略 regex/type） |
 | `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
 | `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
 | `limit` | `10` | 返回条数上限（1–100） |
 | `version` | `current` | 目标版本 |
-| `language` | `active` | 搜索所用语言（friendlyNameEnglish；`xpath=true` 时忽略） |
 
-错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`language_not_found`（`language` 无匹配）、`invalid_version`、`game_version_unknown`。
+错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
 
 #### `get_def_patches`
 

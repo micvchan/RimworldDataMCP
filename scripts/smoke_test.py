@@ -847,7 +847,7 @@ def session_restart_lazy_load(exe_path: Path, game_dir: str | None, workshop_dir
     startup_ms = (time.perf_counter() - t_start) * 1000
     try:
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
+        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
 
         # 预热：首个 tools/call 会吸收进程一次性开销（DI 解析/反射/原生库加载等），单独测量以便隔离。
         perf: list[tuple[str, float]] = []
@@ -939,7 +939,7 @@ def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
         client = McpClient(proc)
         handshake(client)
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 12, f"tools/list 应返回 12 个工具，实际 {len(tools)}")
+        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
         print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具\n--- 会话一：初始化与查询 ---")
         prev = session_initialize_and_queries(client, perf, test_inactive)
         t_sess1_end = time.perf_counter()

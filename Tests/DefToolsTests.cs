@@ -502,23 +502,29 @@ public class DefToolsTests : IDisposable
     // ------------------------------------------------------------------
 
     [Fact]
-    public void SearchDefTemplates_NameAndLabelScoring()
+    public void SearchDefTemplates_IdentifierScoring()
     {
-        // Name 精确 → 100，输出含 name/type/label/packageId/matchScore；Name-only 模板无 defName。
+        // "BaseMeleeWeapon"：模板 Name 精确 100 + 3 个子节点 ParentName 精确 100 → count=4（同分按标识符字典序）。
         var exact = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon"));
         using (exact)
         {
             Assert.Equal("ok", exact.RootElement.GetProperty("status").GetString());
             var data = exact.RootElement.GetProperty("data");
-            Assert.Equal(1, data.GetProperty("count").GetInt32());
-            Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
-            var r0 = data.GetProperty("results")[0];
-            Assert.Equal("BaseMeleeWeapon", r0.GetProperty("name").GetString());
-            Assert.Equal(100, r0.GetProperty("matchScore").GetInt32());
-            Assert.Equal("ThingDef", r0.GetProperty("type").GetString());
-            Assert.Equal("base knife", r0.GetProperty("label").GetString());
-            Assert.Equal("ludeon.rimworld", r0.GetProperty("packageId").GetString());
-            Assert.False(r0.TryGetProperty("defName", out _));
+            Assert.Equal(4, data.GetProperty("count").GetInt32());
+            Assert.Equal(4, data.GetProperty("totalMatches").GetInt32());
+            var results = data.GetProperty("results").EnumerateArray().ToList();
+            Assert.All(results, r => Assert.Equal(100, r.GetProperty("matchScore").GetInt32()));
+            // 模板自身：Name-only，无 defName、无 parentName。
+            Assert.Equal("BaseMeleeWeapon", results[0].GetProperty("name").GetString());
+            Assert.False(results[0].TryGetProperty("defName", out _));
+            Assert.False(results[0].TryGetProperty("parentName", out _));
+            // 子节点：defName 命中，parentName 指明继承父模板。
+            Assert.Equal("MeleeWeapon_Knife", results[1].GetProperty("defName").GetString());
+            Assert.Equal("ludeon.rimworld", results[1].GetProperty("packageId").GetString());
+            Assert.Equal("BaseMeleeWeapon", results[1].GetProperty("parentName").GetString());
+            Assert.Equal("Author.ModA", results[2].GetProperty("packageId").GetString());
+            Assert.Equal("MeleeWeapon_Sword", results[3].GetProperty("defName").GetString());
+            Assert.Equal("BaseMeleeWeapon", results[3].GetProperty("parentName").GetString());
         }
 
         // "MeleeWeapon"：defName 前缀 80（MeleeWeapon_Knife 两个来源 + MeleeWeapon_Sword）> Name 包含 60（BaseMeleeWeapon）→ count=4。
@@ -537,29 +543,33 @@ public class DefToolsTests : IDisposable
             Assert.Equal("BaseMeleeWeapon", results[3].GetProperty("name").GetString());
         }
 
-        // "base"：Name 前缀（80）与 label "base knife" 前缀（40）命中，取 Name 分 → matchScore=80。
+        // "base"：Name 前缀 80（模板）+ ParentName 前缀 80（3 个子节点）→ count=4。
         var prefix = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("base"));
         using (prefix)
         {
             var data = prefix.RootElement.GetProperty("data");
-            Assert.Equal(1, data.GetProperty("count").GetInt32());
-            Assert.Equal("BaseMeleeWeapon", data.GetProperty("results")[0].GetProperty("name").GetString());
-            Assert.Equal(80, data.GetProperty("results")[0].GetProperty("matchScore").GetInt32());
+            Assert.Equal(4, data.GetProperty("count").GetInt32());
+            var results = data.GetProperty("results").EnumerateArray().ToList();
+            Assert.All(results, r => Assert.Equal(80, r.GetProperty("matchScore").GetInt32()));
+            Assert.Equal("BaseMeleeWeapon", results[0].GetProperty("name").GetString());
         }
 
-        // "knife"：defName 精确 100（Knife）> defName 包含 60（MeleeWeapon_Knife×2、Recipe_Knife）> label 前缀 40（Dagger）> label 包含 30（BaseMeleeWeapon）。
-        var labelHit = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("knife"));
-        using (labelHit)
+        // "knife"：只按 defName/Name/ParentName 匹配——defName 精确 100（Knife）+ defName 包含 60（MeleeWeapon_Knife×2、Recipe_Knife）；
+        // label 命中（Dagger 的 "Knife of the Dagger"、BaseMeleeWeapon 的 "base knife"）不再计入 → count=4。
+        var byId = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("knife"));
+        using (byId)
         {
-            var data = labelHit.RootElement.GetProperty("data");
-            Assert.Equal(6, data.GetProperty("count").GetInt32());
-            var r0 = data.GetProperty("results")[0];
-            Assert.Equal("Knife", r0.GetProperty("defName").GetString());
-            Assert.Equal(100, r0.GetProperty("matchScore").GetInt32());
-            Assert.Equal("Combat Knife", r0.GetProperty("label").GetString());
-            Assert.Equal(40, data.GetProperty("results")[4].GetProperty("matchScore").GetInt32());
-            Assert.Equal(30, data.GetProperty("results")[5].GetProperty("matchScore").GetInt32());
-            Assert.Equal("BaseMeleeWeapon", data.GetProperty("results")[5].GetProperty("name").GetString());
+            var data = byId.RootElement.GetProperty("data");
+            Assert.Equal(4, data.GetProperty("count").GetInt32());
+            var results = data.GetProperty("results").EnumerateArray().ToList();
+            Assert.Equal("Knife", results[0].GetProperty("defName").GetString());
+            Assert.Equal(100, results[0].GetProperty("matchScore").GetInt32());
+            Assert.Equal("Combat Knife", results[0].GetProperty("label").GetString());
+            Assert.All(results.Skip(1), r => Assert.Equal(60, r.GetProperty("matchScore").GetInt32()));
+            Assert.Equal(new[] { "MeleeWeapon_Knife", "MeleeWeapon_Knife", "Recipe_Knife" },
+                results.Skip(1).Select(r => r.GetProperty("defName").GetString()).ToArray());
+            // 全部结果都是标识符命中，无 label-only 命中项。
+            Assert.All(results, r => Assert.True(r.TryGetProperty("defName", out _)));
         }
     }
 
@@ -574,11 +584,11 @@ public class DefToolsTests : IDisposable
             Assert.Equal(0, byType.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         }
 
-        // mod 过滤：包名命中 → count=1；无效 mod → mod_not_found。
+        // mod 过滤：Core 下命中模板（Name）+ MeleeWeapon_Knife/Sword（ParentName）→ count=3；无效 mod → mod_not_found。
         var byMod = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", mod: "ludeon.rimworld"));
         using (byMod)
         {
-            Assert.Equal(1, byMod.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            Assert.Equal(3, byMod.RootElement.GetProperty("data").GetProperty("count").GetInt32());
             Assert.Equal("ludeon.rimworld", byMod.RootElement.GetProperty("data").GetProperty("results")[0].GetProperty("packageId").GetString());
         }
 
@@ -588,13 +598,13 @@ public class DefToolsTests : IDisposable
             Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
         }
 
-        // regex：^Base 命中 Name → 50；无效正则 → invalid_regex。
+        // regex：^Base 命中模板 Name 与 3 个子节点 ParentName → count=4，各 50 分；无效正则 → invalid_regex。
         var regex = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("^Base", regex: true));
         using (regex)
         {
             var data = regex.RootElement.GetProperty("data");
-            Assert.Equal(1, data.GetProperty("count").GetInt32());
-            Assert.Equal(50, data.GetProperty("results")[0].GetProperty("matchScore").GetInt32());
+            Assert.Equal(4, data.GetProperty("count").GetInt32());
+            Assert.All(data.GetProperty("results").EnumerateArray(), r => Assert.Equal(50, r.GetProperty("matchScore").GetInt32()));
         }
 
         var badRegex = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("[", regex: true));
@@ -603,17 +613,17 @@ public class DefToolsTests : IDisposable
             Assert.Equal("invalid_regex", badRegex.RootElement.GetProperty("error").GetProperty("code").GetString());
         }
 
-        // limit：0 = 全部；超出命中数返回全部（此处均 count=1）。
+        // limit：0 = 全部；超出命中数返回全部（此处均 count=4）。
         var low = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 0));
         using (low)
         {
-            Assert.Equal(1, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            Assert.Equal(4, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         }
 
         var high = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 999));
         using (high)
         {
-            Assert.Equal(1, high.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            Assert.Equal(4, high.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         }
     }
 
@@ -660,6 +670,19 @@ public class DefToolsTests : IDisposable
             Assert.False(r0.TryGetProperty("name", out _));
             Assert.False(r0.TryGetProperty("matchScore", out _));
         }
+
+        // @ParentName 谓词命中继承该模板的子节点：3 个（MeleeWeapon_Knife Core/ModA + MeleeWeapon_Sword）。
+        var byParent = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]", xpath: true));
+        using (byParent)
+        {
+            var data = byParent.RootElement.GetProperty("data");
+            Assert.Equal(3, data.GetProperty("matchedNodeCount").GetInt32());
+            Assert.Equal(3, data.GetProperty("count").GetInt32());
+            var results = data.GetProperty("results").EnumerateArray().ToList();
+            Assert.All(results, r => Assert.Equal("BaseMeleeWeapon", r.GetProperty("parentName").GetString()));
+            Assert.Equal(new[] { "MeleeWeapon_Knife", "MeleeWeapon_Knife", "MeleeWeapon_Sword" },
+                results.Select(r => r.GetProperty("defName").GetString()).ToArray());
+        }
     }
 
     [Fact]
@@ -677,13 +700,6 @@ public class DefToolsTests : IDisposable
         using (badXpath)
         {
             Assert.Equal("invalid_xpath", badXpath.RootElement.GetProperty("error").GetProperty("code").GetString());
-        }
-
-        // 未知语言 → language_not_found（测试环境无语言目录）。
-        var badLang = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", language: "NoSuchLang"));
-        using (badLang)
-        {
-            Assert.Equal("language_not_found", badLang.RootElement.GetProperty("error").GetProperty("code").GetString());
         }
 
         // xpath 模式带未知 mod → mod_not_found。

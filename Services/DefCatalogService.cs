@@ -560,18 +560,17 @@ public sealed class DefCatalogService
     }
 
     /// <summary>
-    /// 搜索原始节点（模板 + 继承前 Def）：按 defName/Name 标识符（精确 100 / 前缀 80 / 包含 60，二者取高）
-    /// 与有效 label（精确 50 / 前缀 40 / 包含 30，节点有 defName 时 label 为翻译文本）评分，type/mod 过滤，
-    /// 按分数降序（同分按标识符字典序，再按 label）。regex=true 时按正则匹配 defName/Name/label（各 50 分）。
+    /// 搜索原始节点（模板 + 继承前 Def）：按 defName/Name/ParentName 标识符（精确 100 / 前缀 80 / 包含 60，三者取高）评分，
+    /// type/mod 过滤，按分数降序（同分按标识符字典序，再按 label）。regex=true 时按正则匹配 defName/Name/ParentName（各 50 分）。
+    /// 不匹配 label（模板不一定有 label，且翻译注入发生在模板继承之后，故不搜索 label、不涉及语言）。
     /// 内存实现（原始节点规模远小于 Def，无需 SQLite 加速）。
     /// </summary>
-    public TemplateSearchResult SearchTemplates(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null, int offset = 0)
+    public TemplateSearchResult SearchTemplates(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, int offset = 0)
     {
         if (string.IsNullOrWhiteSpace(query))
             throw new ArgumentException("query 不能为空。", nameof(query));
 
         var db = GetDatabase(version);
-        var lang = ResolveLanguage(version, language);
 
         ContentPack? modPack = null;
         if (!string.IsNullOrWhiteSpace(mod))
@@ -612,8 +611,7 @@ public sealed class DefCatalogService
                 var score = 0;
                 if (node.DefName != null && regex.IsMatch(node.DefName)) score = Math.Max(score, 50);
                 if (node.Name != null && regex.IsMatch(node.Name)) score = Math.Max(score, 50);
-                var label = TranslatedRawLabel(node, lang, db.Localization);
-                if (label != null && regex.IsMatch(label)) score = Math.Max(score, 50);
+                if (node.ParentName != null && regex.IsMatch(node.ParentName)) score = Math.Max(score, 50);
                 if (score > 0) results.Add(new TemplateSearchMatch(node, score));
             }
         }
@@ -622,7 +620,8 @@ public sealed class DefCatalogService
             foreach (var node in EnumerateRawNodes(db))
             {
                 if (!MatchesTypeAndMod(node, type, modPack)) continue;
-                var score = ScoreRawTranslated(node, query, lang, db.Localization);
+                var score = Math.Max(ScoreIdentifier(node.DefName, query),
+                    Math.Max(ScoreIdentifier(node.Name, query), ScoreIdentifier(node.ParentName, query)));
                 if (score > 0) results.Add(new TemplateSearchMatch(node, score));
             }
         }
@@ -660,6 +659,7 @@ public sealed class DefCatalogService
     {
         Name = def.Name,
         DefName = def.DefName,
+        ParentName = def.ParentName,
         Type = def.Type,
         Label = def.Label,
         Pack = def.Pack,
@@ -673,6 +673,7 @@ public sealed class DefCatalogService
     {
         Name = t.Name,
         DefName = t.DefName,
+        ParentName = t.ParentName,
         Type = t.Type,
         Label = t.Label,
         Pack = t.Pack,
@@ -681,21 +682,6 @@ public sealed class DefCatalogService
         IsAbstract = t.IsAbstract,
         RawXml = t.RawXml
     };
-
-    /// <summary>原始节点非正则评分：defName/Name 标识符 100/80/60（取高），label 50/40/30。</summary>
-    private static int ScoreRawTranslated(RawDefNode node, string query, LanguageRecord? lang, LocalizationIndex loc)
-    {
-        var best = Math.Max(ScoreIdentifier(node.DefName, query), ScoreIdentifier(node.Name, query));
-
-        var label = TranslatedRawLabel(node, lang, loc);
-        if (label != null)
-        {
-            if (label.Equals(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 50);
-            else if (label.StartsWith(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 40);
-            else if (label.Contains(query, StringComparison.OrdinalIgnoreCase)) best = Math.Max(best, 30);
-        }
-        return best;
-    }
 
     /// <summary>标识符评分：精确 100 / 前缀 80 / 包含 60；空返回 0。</summary>
     private static int ScoreIdentifier(string? id, string query)
@@ -930,17 +916,6 @@ public sealed class DefCatalogService
         var lang = ResolveLanguage(version, language);
         return (TranslatedLabel(def, lang, db.Localization), TranslatedDescription(def, lang, db.Localization));
     }
-
-    /// <summary>原始节点的翻译后有效 label：节点有 defName 时用注入翻译回退链（目标语言 → 默认语言 → 原始值）；Name-only 模板用继承后原始 label。</summary>
-    public string? GetTranslatedRawLabel(RawDefNode node, string? version, string? language)
-    {
-        var db = GetDatabase(version);
-        var lang = ResolveLanguage(version, language);
-        return TranslatedRawLabel(node, lang, db.Localization);
-    }
-
-    private static string? TranslatedRawLabel(RawDefNode node, LanguageRecord? lang, LocalizationIndex loc)
-        => node.DefName != null ? (GetInjectedField(node.Type, node.DefName, "label", lang, loc) ?? node.Label) : node.Label;
 
     /// <summary>
     /// 解析语言：显式 language 参数（friendlyNameEnglish，忽略大小写）优先；否则激活语言

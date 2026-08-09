@@ -438,6 +438,9 @@ public sealed record RawDefNode
     /// <summary>defName（Name-only 模板为 null）。</summary>
     public string? DefName { get; init; }
 
+    /// <summary>ParentName 属性（无则 null）。</summary>
+    public string? ParentName { get; init; }
+
     public required string Type { get; init; }
 
     /// <summary>有效 label（最近祖先优先，构建时计算）。</summary>

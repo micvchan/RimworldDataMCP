@@ -21,7 +21,7 @@ public static class InitializeDefDatabaseTool
 
             if (!verbose)
             {
-                // 默认摘要：仅保留 LLM 关心的内容（增量时的 changed/added/removedFiles 为 null 时自动省略）。
+                // 默认摘要：仅保留重要的内容（增量时的 changed/added/removedFiles 为 null 时自动省略）。
                 return new
                 {
                     version = state.Version,
