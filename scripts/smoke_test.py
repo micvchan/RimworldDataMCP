@@ -950,18 +950,50 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           "list_languages 应返回至少 1 个语言")
     check(langs.get("activeLanguage"), "list_languages 应返回激活语言")
     check(any(l == "English" for l in langs["languages"]), "已加载语言应包含 English（默认语言）")
+    # 1.5+ 官方语言为 Languages/*.tar（语言目录内归档）；friendlyNameEnglish 来自归档内 LanguageInfo.xml。
+    check(langs.get("count", 0) >= 10, "已加载语言应含 10+ 个（含 tar 官方语言包）")
+    check(any(l == "Simplified Chinese" for l in langs["languages"]),
+          "已加载语言应包含官方简体中文（tar 语言包，friendlyNameEnglish=Simplified Chinese）")
     print(f"[ok] list_languages languages={langs['languages']} active={langs['activeLanguage']} 耗时={ms:.0f}ms")
 
-    # find_keyed_translation：Core English Keyed 的常见键 "OK"。
-    (k, ms) = measure('find_keyed_translation(query="OK", language="English")', perf,
-                      lambda: ok(call_tool(client, "find_keyed_translation",
-                                           {"query": "OK", "language": "English"}), "find_keyed_translation"))
+    # find_translation：Core English Keyed 的常见键 "OK"（默认 Keyed）。
+    (k, ms) = measure('find_translation(query="OK", language="English")', perf,
+                      lambda: ok(call_tool(client, "find_translation",
+                                           {"query": "OK", "language": "English"}), "find_translation(keyed)"))
     check(k["totalMatches"] >= 1, "English Keyed 中应能匹配到 OK")
     km = k["matches"][0]
     check(km.get("key") and km.get("file") and km.get("filePath") and km.get("mod", {}).get("packageId"),
-          "find_keyed_translation 条目应含 key/file/filePath/mod")
-    print(f"[ok] find_keyed_translation(OK) totalMatches={k['totalMatches']} 首条 key={km['key']} "
+          "find_translation 条目应含 key/file/filePath/mod")
+    print(f"[ok] find_translation(OK) kind={k.get('kind')} totalMatches={k['totalMatches']} 首条 key={km['key']} "
           f"file={km['file']} 耗时={ms:.0f}ms")
+
+    # find_translation：DefInjected 注入翻译（defInjected=true；用激活语言。部分安装的默认语言可能只有
+    # 少量 DefInjected，故命中数不强制 >=1，仅在有匹配时校验字段）。
+    (di2, ms) = measure('find_translation(query="description", defInjected=true)', perf,
+                        lambda: ok(call_tool(client, "find_translation",
+                                             {"query": "description", "defInjected": True}),
+                                   "find_translation(defInjected)"))
+    check(di2.get("kind") == "defInjected" and "matches" in di2,
+          "find_translation(defInjected) 应返回 kind=defInjected 与 matches")
+    if di2["totalMatches"] >= 1:
+        dm = di2["matches"][0]
+        check(dm.get("defName") and dm.get("defType") and dm.get("field") and dm.get("value"),
+              "find_translation(defInjected) 条目应含 defName/defType/field/value")
+    print(f"[ok] find_translation(defInjected) kind={di2.get('kind')} totalMatches={di2['totalMatches']} "
+          f"耗时={ms:.0f}ms")
+
+    # find_translation：游戏本体 tar 语言包（1.5+ 官方语言为 Languages/*.tar）应可命中。
+    # 简体中文官方包 Keyed/Alerts.xml 的 ClickToJumpToProblem 值为 "转至事件发生地点"。
+    (tar_k, ms_tar) = measure('find_translation(query="转至事件发生地点", language="Simplified Chinese")', perf,
+                              lambda: ok(call_tool(client, "find_translation",
+                                                   {"query": "转至事件发生地点", "language": "Simplified Chinese"}),
+                                         "find_translation(tar keyed)"))
+    check(tar_k["totalMatches"] >= 1, "tar 官方语言 Keyed 应能匹配到转至事件发生地点")
+    tkm = tar_k["matches"][0]
+    check(tkm.get("filePath") and ".tar!/" in tkm["filePath"],
+          "tar 语言条目 filePath 应包含 .tar!/ 虚拟路径标记")
+    print(f"[ok] find_translation(转至事件发生地点, Simplified Chinese) total={tar_k['totalMatches']} "
+          f"file={tkm.get('file')} 耗时={ms_tar:.0f}ms")
 
     # get_def_data：注入翻译（injectTranslation=true，language=English → 应成功并返回 translationLanguage）。
     (di, ms) = measure(f"get_def_data(defName={KNOWN_DEF}, injectTranslation=true)", perf,

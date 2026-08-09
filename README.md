@@ -6,7 +6,7 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
-典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_keyed_translation` 检索 Def 与翻译数据。
+典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
 
 ---
 
@@ -502,24 +502,35 @@ dotnet build RimworldDataServer.slnx -c Release
 
 参数：`version`（可选，默认当前版本）。错误码：`invalid_version`、`game_version_unknown`。
 
-#### `find_keyed_translation`
+#### `find_translation`
 
-按字符串查询键值对翻译所在文件：在指定语言（默认激活语言）中匹配 `key`（精确 100 / 前缀 80 / 包含 60）或 `value`（包含 40），按分数降序返回前 `limit` 条。
+按字符串查询翻译所在文件：在指定语言（默认激活语言）中，按 `defInjected` 开关搜索 **Keyed 键值对翻译**（`defInjected=false`，默认）或 **DefInjected 注入翻译**（`defInjected=true`），支持正则（`regex=true`）。
+
+- Keyed：匹配 `key`（精确 100 / 前缀 80 / 包含 60）或 `value`（包含 40）。
+- DefInjected：匹配 `defName`（精确 100 / 前缀 80 / 包含 60）、`field`（精确 50 / 前缀 40 / 包含 30）或 `value`（包含 25）。
+- `regex=true` 时把 `query` 作为正则表达式（忽略大小写）匹配，命中即得分：Keyed 的 key 50 / value 25；DefInjected 的 defName 50 / field 50 / value 25。
+
+按分数降序返回前 `limit` 条。
 
 返回字段（`data` 内）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `resolvedLanguage` | string | 实际使用的语言（friendlyNameEnglish） |
+| `kind` | string | 实际搜索类型（`keyed` / `defInjected`） |
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
 | `matches` | object[] | 匹配条目（见下） |
 
-`matches` 元素字段：
+`matches` 元素字段（`keyed` 含 `key`；`defInjected` 含 `defName`/`defType`/`field`，其余字段两种类型共有）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `key` | string | 翻译键 |
+| `kind` | string | 条目类型（`keyed` / `defInjected`） |
+| `key` | string | 翻译键（仅 `keyed`） |
+| `defName` | string | 注入目标 Def 名（仅 `defInjected`） |
+| `defType` | string | 注入目标 Def 类型，如 ThingDef（仅 `defInjected`） |
+| `field` | string | 注入字段名，如 label/description（仅 `defInjected`） |
 | `value` | string | 翻译值 |
 | `language` | string | 语言（friendlyNameEnglish） |
 | `isPlaceholder` | boolean | 是否为占位符 |
@@ -527,19 +538,21 @@ dotnet build RimworldDataServer.slnx -c Release
 | `file` | string | 相对文件路径 |
 | `filePath` | string | 文件绝对路径 |
 | `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
-| `matchScore` | int | 匹配度（key 精确 100 / 前缀 80 / 包含 60；value 包含 40） |
+| `matchScore` | int | 匹配度（见上文评分规则） |
 
 参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `query` | — | 搜索词（必填）：key 或 value 的子串/前缀/精确（大小写不敏感） |
+| `query` | — | 搜索词（必填）：Keyed 匹配 key/value，DefInjected（`defInjected=true`）匹配 defName/field/value（大小写不敏感）；`regex=true` 时为正则表达式 |
+| `defInjected` | `false` | 是否搜索 DefInjected 注入翻译：`true` 匹配 defName/field/value；`false`（默认）搜索 Keyed 键值对翻译（key/value） |
+| `regex` | `false` | 是否将 `query` 作为正则表达式匹配 |
 | `language` | `active` | 目标语言（friendlyNameEnglish）；默认激活语言 |
 | `limit` | `5` | 返回条数上限（0=全部，最大 10000） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 
-错误码：`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
+错误码：`invalid_regex`（正则无效）、`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
 
 ## 数据构建与语义
 
@@ -562,7 +575,7 @@ dotnet build RimworldDataServer.slnx -c Release
 - **语言发现**：按游戏优先顺序扫描（内容包加载顺序 × 加载目录优先级，同 mod 同语言目录名去重）。同一语言可对应多种目录名——目录名或其去括号名与既有语言的任一名称双向一致即并入，`list_languages` 按 friendlyNameEnglish 去重。
 - **合并覆盖**：Keyed/DefInjected 按遍历顺序合并，后加载 mod 覆盖（复刻 `SetOrAdd`）。
 - **对外标识**：语言统一使用 friendlyNameEnglish（`LanguageInfo.xml` 缺失时由 folderName 派生）；激活语言读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，翻译缺省回退默认语言 English 再回退原始值。
-- **翻译注入**：`get_def_data`（`injectTranslation=true`）与 `search_defs` 的 label/description 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用；`find_keyed_translation` 返回的 `file`/`filePath` 为该键值对翻译所在文件。
+- **翻译注入**：`get_def_data`（`injectTranslation=true`）与 `search_defs` 的 label/description 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用；`find_translation` 返回的 `file`/`filePath` 为该条翻译所在文件（Keyed 为键值对文件，DefInjected 为注入文件）。
 
 ## 开发
 
@@ -571,7 +584,7 @@ dotnet build RimworldDataServer.slnx -c Release
 dotnet test RimworldDataServer.slnx -c Release
 ```
 
-测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed 搜索、翻译注入）。
+测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed/DefInjected 翻译搜索与正则、翻译注入）。
 
 ## 冒烟测试
 

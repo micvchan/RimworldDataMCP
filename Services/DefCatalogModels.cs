@@ -486,8 +486,11 @@ public sealed record TemplateXpathQueryResult
     public required int MatchedNodeCount { get; init; }
 }
 
-/// <summary>find_keyed_translation 结果项。</summary>
+/// <summary>find_translation 的 Keyed（键值对）结果项。</summary>
 public sealed record KeyedSearchMatch(KeyedEntry Entry, int Score);
+
+/// <summary>find_translation 的 DefInjected（Def 注入）结果项。</summary>
+public sealed record DefInjectedSearchMatch(DefInjectedEntry Entry, int Score);
 
 /// <summary>list_defs_by_type 结果。</summary>
 public sealed record ListByTypeResult
@@ -526,8 +529,11 @@ public sealed record LanguageDir
     /// <summary>加载目录标识（"1.6"/"Common"/"root"/配置目录名）。</summary>
     public required string LoadFolder { get; init; }
 
-    /// <summary>语言目录绝对路径（&lt;加载目录&gt;/Languages/&lt;folderName&gt;）。</summary>
+    /// <summary>语言目录绝对路径（&lt;加载目录&gt;/Languages/&lt;folderName&gt;；tar 语言包时为 tar 文件绝对路径）。</summary>
     public required string Path { get; init; }
+
+    /// <summary>tar 语言包（&lt;语言名&gt;.tar）的绝对路径；真实目录为 null（此时 Path 为语言目录路径）。</summary>
+    public string? TarPath { get; init; }
 
     /// <summary>加载目录内优先级序号（0 = 最高；用于合并顺序与增量重算）。</summary>
     public required int FolderIdx { get; init; }
@@ -559,6 +565,7 @@ public sealed record DefInjectedEntry
     public required string Field { get; init; }
     public required string Value { get; init; }
     public required bool IsPlaceholder { get; init; }
+    public int? Line { get; init; }
     public required string File { get; init; }
     public required string FilePath { get; init; }
     public required ContentPack Pack { get; init; }

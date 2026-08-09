@@ -72,7 +72,8 @@ public sealed class DefCatalogService
             var timings = new BuildTimings();
             Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
-            Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count}");
+            var tarLangCount = discovery.LanguageDirs.Count(d => d.TarPath != null);
+            Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count} tarLangs={tarLangCount}");
             var versionKey = discovery.VersionKey;
             // SQLite 缓存键与内存键一致（版本 + 模式）：两种模式分开缓存，互不覆盖。
             var cacheKey = DbCacheKey(versionKey, includeInactive);
@@ -991,7 +992,7 @@ public sealed class DefCatalogService
         if (!string.IsNullOrWhiteSpace(language))
         {
             var lang = db.Localization.Languages.FirstOrDefault(l =>
-                string.Equals(l.FriendlyNameEnglish, language.Trim(), StringComparison.OrdinalIgnoreCase));
+                MatchesLanguageIdentifier(l, language.Trim()));
             if (lang == null)
             {
                 throw new ToolErrorException(
@@ -1019,22 +1020,47 @@ public sealed class DefCatalogService
         return (db.Localization.DefaultLanguage ?? db.Localization.Languages[0], "default");
     }
 
-    /// <summary>按字符串搜索指定语言的 Keyed 生效条目：key 精确 100 / 前缀 80 / 包含 60 / value 包含 40。</summary>
-    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0)
+    /// <summary>语言标识匹配：friendlyNameEnglish / folderName / legacyFolderName 任一命中（忽略大小写）。
+    /// tar 官方语言包友好名为 LanguageInfo.xml 值（如 "Simplified Chinese"），legacy 名兼容既有 "ChineseSimplified" 查询。</summary>
+    private static bool MatchesLanguageIdentifier(LanguageRecord lang, string identifier)
+    {
+        if (string.Equals(lang.FriendlyNameEnglish, identifier, StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(lang.FolderName, identifier, StringComparison.OrdinalIgnoreCase)) return true;
+        return lang.LegacyFolderName != null
+               && string.Equals(lang.LegacyFolderName, identifier, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>按字符串搜索指定语言的 Keyed 生效条目：key 精确 100 / 前缀 80 / 包含 60 / value 包含 40；
+    /// useRegex=true 时按正则匹配 key（50）/value（25），无效正则抛 invalid_regex。</summary>
+    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0, bool useRegex = false)
     {
         var db = GetDatabase(version);
         var langId = lang.FolderName.ToLowerInvariant();
         var results = new List<KeyedSearchMatch>();
         if (db.Localization.KeyedByLang.TryGetValue(langId, out var map))
         {
-            foreach (var (key, entry) in map)
+            if (useRegex)
             {
-                var score = 0;
-                if (key.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 100;
-                else if (key.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = 80;
-                else if (key.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 60;
-                else if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 40;
-                if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                var regex = CompileRegex(query);
+                foreach (var (key, entry) in map)
+                {
+                    var score = 0;
+                    if (regex.IsMatch(key)) score = Math.Max(score, 50);
+                    if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
+                    if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                }
+            }
+            else
+            {
+                foreach (var (key, entry) in map)
+                {
+                    var score = 0;
+                    if (key.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 100;
+                    else if (key.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = 80;
+                    else if (key.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 60;
+                    else if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 40;
+                    if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                }
             }
         }
 
@@ -1050,6 +1076,82 @@ public sealed class DefCatalogService
         return (limit == 0
             ? results.Skip(clampedOffset).ToList()
             : results.Skip(clampedOffset).Take(limit).ToList(), total);
+    }
+
+    /// <summary>
+    /// 按字符串搜索指定语言的 DefInjected 生效条目：defName 精确 100 / 前缀 80 / 包含 60，
+    /// field 精确 50 / 前缀 40 / 包含 30，value 包含 25；
+    /// useRegex=true 时按正则匹配 defName（50）/field（50）/value（25），无效正则抛 invalid_regex。
+    /// </summary>
+    public (List<DefInjectedSearchMatch> Items, int Total) SearchDefInjected(string query, bool useRegex, string? version, LanguageRecord lang, int limit, int offset = 0)
+    {
+        var db = GetDatabase(version);
+        var langId = lang.FolderName.ToLowerInvariant();
+        var results = new List<DefInjectedSearchMatch>();
+        if (db.Localization.DefInjectedByLang.TryGetValue(langId, out var map))
+        {
+            if (useRegex)
+            {
+                var regex = CompileRegex(query);
+                foreach (var (_, entry) in map)
+                {
+                    var score = 0;
+                    if (regex.IsMatch(entry.DefName)) score = Math.Max(score, 50);
+                    if (regex.IsMatch(entry.Field)) score = Math.Max(score, 50);
+                    if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
+                    if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
+                }
+            }
+            else
+            {
+                foreach (var (_, entry) in map)
+                {
+                    var score = 0;
+                    if (entry.DefName.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 100);
+                    else if (entry.DefName.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 80);
+                    else if (entry.DefName.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 60);
+
+                    if (entry.Field.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 50);
+                    else if (entry.Field.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 40);
+                    else if (entry.Field.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 30);
+
+                    if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 25);
+                    if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
+                }
+            }
+        }
+
+        results.Sort((a, b) =>
+        {
+            var byScore = b.Score.CompareTo(a.Score);
+            if (byScore != 0) return byScore;
+            var byDefName = string.Compare(a.Entry.DefName, b.Entry.DefName, StringComparison.OrdinalIgnoreCase);
+            if (byDefName != 0) return byDefName;
+            return string.Compare(a.Entry.Field, b.Entry.Field, StringComparison.OrdinalIgnoreCase);
+        });
+
+        var total = results.Count;
+        var clampedOffset = Math.Max(0, offset);
+        return (limit == 0
+            ? results.Skip(clampedOffset).ToList()
+            : results.Skip(clampedOffset).Take(limit).ToList(), total);
+    }
+
+    /// <summary>编译忽略大小写的正则；无效模式抛 invalid_regex（带关闭 regex 的提示）。</summary>
+    private static Regex CompileRegex(string pattern)
+    {
+        try
+        {
+            return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ToolErrorException(
+                "invalid_regex",
+                $"正则表达式无效: {pattern}",
+                ex.Message,
+                hints: new[] { new ToolErrorHint("find_translation", new { regex = false, query = pattern }, "关闭 regex 按普通文本匹配") });
+        }
     }
 
     /// <summary>对 Def 的继承合并 XML 注入翻译（标量字段，缺失元素补齐）；返回注入后 XML 与生效语言 friendlyNameEnglish。</summary>
@@ -1188,14 +1290,18 @@ public sealed class DefCatalogService
                 var folder = resolution.Folders[folderIdx];
                 CollectFolderFiles(entry.Pack, folder.Path, localFiles, seenFileKeys);
 
-                foreach (var langName in ModContentResolver.CollectLanguageFolderNames(folder.Path))
+                // 真实目录先于 tar 入表：同名 tar 被忽略（目录优先，与社区安装约定一致）。
+                foreach (var langFolder in ModContentResolver.CollectLanguageFolders(folder.Path))
                 {
-                    if (!seenLangDirNames.Add(langName)) continue;
+                    if (!seenLangDirNames.Add(langFolder.Name)) continue;
+                    if (langFolder.IsTar)
+                        CollectTarLanguageFiles(entry.Pack, langFolder.Path, langFolder.Name, localFiles, seenFileKeys);
                     localLangs.Add(new LanguageDir
                     {
                         Pack = entry.Pack,
                         LoadFolder = folder.Folder,
-                        Path = Path.GetFullPath(Path.Combine(folder.Path, "Languages", langName)),
+                        Path = langFolder.Path,
+                        TarPath = langFolder.IsTar ? langFolder.Path : null,
                         FolderIdx = folderIdx,
                         DirSeq = 0 // 合并阶段统一赋号
                     });
@@ -1249,17 +1355,9 @@ public sealed class DefCatalogService
         foreach (var p in discovery.Packs) packById[p.PackageId] = p;
 
         // 并行解析（受 CPU 数约束）；语言文件需要行号（LoadOptions.SetLineInfo），其余 LoadOptions.None。
+        // tar 语言包条目按归档分组各打开一次逐条加载。
         var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
-        Parallel.ForEach(files, f =>
-        {
-            try
-            {
-                parsed[f.Path] = XDocument.Load(f.Path, f.Kind == FileKind.Languages ? LoadOptions.SetLineInfo : LoadOptions.None);
-            }
-            catch (XmlException) { /* 损坏文件跳过 */ }
-            catch (IOException) { /* 读取失败跳过 */ }
-            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
-        });
+        LoadDocuments(files, parsed);
 
         var orderedFiles = files
             .OrderBy(f => packById.TryGetValue(f.PackId, out var p) ? p.LoadOrder : int.MaxValue)
@@ -1384,6 +1482,38 @@ public sealed class DefCatalogService
     // 本地化解析（语言身份 / 元数据 / Keyed / DefInjected 贡献）
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// 并行加载文档：真实文件直接读盘（语言文件带行号），tar 语言包按归档分组各打开一次逐条读 XML。
+    /// tar 解析单独计时（[perf] parse tar done），便于观察官方语言包（1.5+ 为 Languages/*.tar）的解析开销。
+    /// </summary>
+    private void LoadDocuments(IReadOnlyList<FileFingerprint> files, ConcurrentDictionary<string, XDocument> parsed)
+    {
+        var realFiles = files.Where(f => !TarLanguageContent.IsTarEntryPath(f.Path)).ToList();
+        Parallel.ForEach(realFiles, f =>
+        {
+            try
+            {
+                parsed[f.Path] = XDocument.Load(f.Path, f.Kind == FileKind.Languages ? LoadOptions.SetLineInfo : LoadOptions.None);
+            }
+            catch (XmlException) { /* 损坏文件跳过 */ }
+            catch (IOException) { /* 读取失败跳过 */ }
+            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
+        });
+
+        var tarFiles = files.Where(f => TarLanguageContent.IsTarEntryPath(f.Path)).ToList();
+        if (tarFiles.Count == 0) return;
+
+        var sw = Stopwatch.StartNew();
+        // tar 语言条目按归档分组：每个 tar 打开一次，命中条目逐条加载（语言文件一律带行号）。
+        var tarGroups = tarFiles
+            .GroupBy(f => TarLanguageContent.TarPathOf(f.Path)!, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        Parallel.ForEach(tarGroups,
+            g => TarLanguageContent.LoadXmlEntries(g.Key, g.Select(f => f.Path).ToList(), parsed, LoadOptions.SetLineInfo));
+        sw.Stop();
+        Perf($"parse tar done {sw.ElapsedMilliseconds}ms tars={tarGroups.Count} entries={tarFiles.Count}");
+    }
+
     private LocalizationBuildData ParseLocalization(
         BuildDiscoveryResult discovery, IReadOnlyList<FileFingerprint> files,
         ConcurrentDictionary<string, XDocument> parsed, Dictionary<string, ContentPack> packById)
@@ -1393,7 +1523,10 @@ public sealed class DefCatalogService
         var byName = new Dictionary<string, LanguageBuilder>(StringComparer.OrdinalIgnoreCase);
         foreach (var dir in discovery.LanguageDirs.OrderBy(d => d.DirSeq))
         {
-            var dirName = Path.GetFileName(dir.Path);
+            // tar 语言包的去名不含 ".tar" 后缀（与真实目录命名一致，避免 folderName 带扩展名）。
+            var dirName = dir.TarPath != null
+                ? Path.GetFileNameWithoutExtension(dir.Path)
+                : Path.GetFileName(dir.Path);
             if (!byName.TryGetValue(dirName, out var builder))
             {
                 // 同一语言可对应多种目录名（如 "ChineseSimplified" 与 "ChineseSimplified (简体中文)"）：
@@ -1431,7 +1564,7 @@ public sealed class DefCatalogService
         {
             var firstDir = b.Dirs.FirstOrDefault();
             if (firstDir == null) continue;
-            var info = TryReadLanguageInfo(firstDir.Path);
+            var info = TryReadLanguageInfo(firstDir);
             if (!string.IsNullOrWhiteSpace(info)) b.FriendlyNameEnglish = info;
         }
 
@@ -1465,9 +1598,17 @@ public sealed class DefCatalogService
             var segments = key.Split('/');
             if (segments.Length < 2 || !segments[0].Equals("Languages", StringComparison.OrdinalIgnoreCase)) continue;
 
-            // 由文件路径反推语言目录（<加载目录>/Languages/<dirName>）。
-            var loadFolderPath = f.Path.Substring(0, f.Path.Length - key.Length);
-            var dirPath = Path.GetFullPath(Path.Combine(loadFolderPath, "Languages", segments[1]));
+            // 由文件路径反推语言目录：tar 条目（Path 含 "!/"）的目录即 tar 文件路径（= LanguageDir.Path）；
+            // 真实文件为 <加载目录>/Languages/<dirName>。
+            string dirPath;
+            var tarSep = f.Path.IndexOf(TarLanguageContent.EntrySeparator, StringComparison.Ordinal);
+            if (tarSep >= 0)
+                dirPath = f.Path[..tarSep];
+            else
+            {
+                var loadFolderPath = f.Path.Substring(0, f.Path.Length - key.Length);
+                dirPath = Path.GetFullPath(Path.Combine(loadFolderPath, "Languages", segments[1]));
+            }
             if (!dirLookup.TryGetValue((f.PackId, dirPath), out var found)) continue;
             if (!parsed.TryGetValue(f.Path, out var doc)) continue;
             var root = doc.Root;
@@ -1498,16 +1639,7 @@ public sealed class DefCatalogService
         var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in discovery.Packs) packById[p.PackageId] = p;
         var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
-        Parallel.ForEach(langFiles, f =>
-        {
-            try
-            {
-                parsed[f.Path] = XDocument.Load(f.Path, LoadOptions.SetLineInfo);
-            }
-            catch (XmlException) { /* 损坏文件跳过 */ }
-            catch (IOException) { /* 读取失败跳过 */ }
-            catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
-        });
+        LoadDocuments(langFiles, parsed);
         return ParseLocalization(discovery, langFiles, parsed, packById);
     }
 
@@ -1597,19 +1729,28 @@ public sealed class DefCatalogService
     private static int? GetLine(XElement el)
         => el is IXmlLineInfo li && li.HasLineInfo() ? li.LineNumber : null;
 
-    /// <summary>读取语言目录 LanguageInfo.xml 的 friendlyNameEnglish；文件缺失/损坏返回 null。</summary>
-    private static string? TryReadLanguageInfo(string langDirPath)
+    /// <summary>读取语言目录 LanguageInfo.xml 的 friendlyNameEnglish（tar 语言包读归档内条目）；缺失/损坏返回 null。</summary>
+    private static string? TryReadLanguageInfo(LanguageDir dir)
     {
-        var path = Path.Combine(langDirPath, "LanguageInfo.xml");
-        if (!File.Exists(path)) return null;
+        var text = dir.TarPath != null
+            ? TarLanguageContent.TryReadEntryText(dir.TarPath, "LanguageInfo.xml")
+            : TryReadFileText(Path.Combine(dir.Path, "LanguageInfo.xml"));
+        if (string.IsNullOrWhiteSpace(text)) return null;
         try
         {
-            var doc = XDocument.Load(path, LoadOptions.None);
+            var doc = XDocument.Parse(text, LoadOptions.None);
             return doc.Root?.Elements()
                 .FirstOrDefault(e => string.Equals(e.Name.LocalName, "friendlyNameEnglish", StringComparison.OrdinalIgnoreCase))
                 ?.Value?.Trim();
         }
         catch (XmlException) { return null; }
+    }
+
+    /// <summary>读取文件全文；文件缺失/读取失败/权限问题返回 null。</summary>
+    private static string? TryReadFileText(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try { return File.ReadAllText(path); }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
     }
@@ -2193,6 +2334,7 @@ public sealed class DefCatalogService
                     Field = c.Field,
                     Value = c.Value,
                     IsPlaceholder = c.IsPlaceholder,
+                    Line = c.Line,
                     File = c.File,
                     FilePath = c.FilePath,
                     Pack = c.Pack,
@@ -2638,6 +2780,37 @@ public sealed class DefCatalogService
                 Kind = kind.Value,
                 Length = fi.Length,
                 MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks
+            });
+        }
+    }
+
+    /// <summary>
+    /// 收集 tar 语言包内全部 xml 条目为虚拟 PendingFile（Path=&lt;tar绝对路径&gt;!/&lt;条目&gt;，Key=Languages/&lt;语言名&gt;/&lt;条目&gt;）。
+    /// 指纹取 tar 文件自身 (Length, MtimeUtcTicks)（每 tar 一次 stat）；tar 变化 → 全部条目判为 changed → 语言全量重解析。
+    /// 损坏/不可读 tar 枚举为空，不产出任何条目。
+    /// </summary>
+    private static void CollectTarLanguageFiles(
+        ContentPack pack, string tarPath, string langName,
+        List<PendingFile> files, HashSet<string> seenKeys)
+    {
+        var entries = TarLanguageContent.EnumerateXmlEntries(tarPath);
+        if (entries.Count == 0) return;
+
+        var fi = new FileInfo(tarPath);
+        var length = fi.Length;
+        var mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+        foreach (var (entryName, _) in entries)
+        {
+            var key = $"Languages/{langName}/{entryName}";
+            if (!seenKeys.Add(pack.PackageId + "|" + key)) continue;
+            files.Add(new PendingFile
+            {
+                Pack = pack,
+                Path = tarPath + TarLanguageContent.EntrySeparator + entryName,
+                Key = key,
+                Kind = FileKind.Languages,
+                Length = length,
+                MtimeUtcTicks = mtimeTicks
             });
         }
     }

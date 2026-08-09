@@ -302,14 +302,23 @@ public static class ModContentResolver
         return result.ToList();
     }
 
-    /// <summary>枚举 &lt;folderPath&gt;/Languages 下的语言目录名（顶层子目录，复刻游戏 AbstractFilesystem.GetDirectories(SearchOption.TopDirectoryOnly)）。</summary>
-    public static List<string> CollectLanguageFolderNames(string folderPath)
+    /// <summary>一个语言文件夹：真实目录或 tar 语言包（RimWorld 1.5+ 官方语言为 &lt;语言名&gt;.tar）。</summary>
+    public sealed record LanguageFolderInfo(string Name, string Path, bool IsTar);
+
+    /// <summary>
+    /// 枚举 &lt;folderPath&gt;/Languages 下的语言文件夹：先真实目录后 tar 语言包（同名时调用方按此顺序去重 → 目录优先）。
+    /// 复刻游戏 AbstractFilesystem 对 Languages 下目录与 .tar 归档的双重枚举；tar 的 Name = 文件名去 ".tar" 后缀。
+    /// </summary>
+    public static List<LanguageFolderInfo> CollectLanguageFolders(string folderPath)
     {
-        var result = new List<string>();
+        var result = new List<LanguageFolderInfo>();
         var langsDir = Path.Combine(folderPath, "Languages");
         if (!Directory.Exists(langsDir)) return result;
+
         foreach (var dir in Directory.EnumerateDirectories(langsDir))
-            result.Add(Path.GetFileName(dir));
+            result.Add(new LanguageFolderInfo(Path.GetFileName(dir), Path.GetFullPath(dir), IsTar: false));
+        foreach (var tar in Directory.EnumerateFiles(langsDir, "*.tar"))
+            result.Add(new LanguageFolderInfo(Path.GetFileNameWithoutExtension(tar), Path.GetFullPath(tar), IsTar: true));
         return result;
     }
 

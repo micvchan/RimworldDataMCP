@@ -8,7 +8,7 @@ namespace RimworldDataServer.Tests;
 /// <summary>
 /// 阶段三本地化测试：语言发现（游戏优先顺序/legacy 目录名）、Keyed/DefInjected 覆盖（mod 加载顺序）、
 /// 激活/默认语言与回退链、search_defs 翻译搜索（label/description、description 低于 label）、
-/// get_def_data 注入、find_keyed_translation/list_languages 工具、缓存 round-trip 与语言文件增量。
+/// get_def_data 注入、find_translation/list_languages 工具、缓存 round-trip 与语言文件增量。
 /// </summary>
 public abstract class LocalizationTestBase : IDisposable
 {
@@ -226,16 +226,17 @@ public class LocalizationTests : LocalizationTestBase
     }
 
     // ------------------------------------------------------------------
-    // find_keyed_translation（Task 4）
+    // find_translation（Task 4）
     // ------------------------------------------------------------------
 
     [Fact]
-    public void FindKeyedTranslation_KeyExact_ValueContains()
+    public void FindTranslation_Keyed_KeyExact_ValueContains()
     {
-        // 中文：key 精确命中 Greeting。
-        var zh = FindKeyedTranslationTool.FindKeyedTranslation("Greeting", language: "ChineseSimplified");
+        // 中文：key 精确命中 Greeting（默认 Keyed，defInjected=false）。
+        var zh = FindTranslationTool.FindTranslation("Greeting", language: "ChineseSimplified");
         using var doc1 = JsonDocument.Parse(zh);
         var m0 = doc1.RootElement.GetProperty("data").GetProperty("matches")[0];
+        Assert.Equal("keyed", m0.GetProperty("kind").GetString());
         Assert.Equal("Greeting", m0.GetProperty("key").GetString());
         Assert.Equal("你好", m0.GetProperty("value").GetString());
         Assert.Equal("ChineseSimplified", m0.GetProperty("language").GetString());
@@ -245,27 +246,79 @@ public class LocalizationTests : LocalizationTestBase
         doc1.Dispose();
 
         // 中文：value 包含命中。
-        var zh2 = JsonDocument.Parse(FindKeyedTranslationTool.FindKeyedTranslation("你好", language: "ChineseSimplified"));
+        var zh2 = JsonDocument.Parse(FindTranslationTool.FindTranslation("你好", language: "ChineseSimplified"));
         Assert.Equal(40, zh2.RootElement.GetProperty("data").GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         zh2.Dispose();
 
         // 默认激活语言（无 prefs → English）：key 包含命中 Greeting（"eet"）。
-        var en = JsonDocument.Parse(FindKeyedTranslationTool.FindKeyedTranslation("eet"));
+        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("eet"));
         var data2 = en.RootElement.GetProperty("data");
         Assert.Equal("Hello from ModA", data2.GetProperty("matches")[0].GetProperty("value").GetString());
         Assert.Equal(60, data2.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en.Dispose();
 
         // value 包含命中（"Hello" 不在 key 中，仅在 value 中）。
-        var en2 = JsonDocument.Parse(FindKeyedTranslationTool.FindKeyedTranslation("Hello"));
+        var en2 = JsonDocument.Parse(FindTranslationTool.FindTranslation("Hello"));
         Assert.Equal(40, en2.RootElement.GetProperty("data").GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en2.Dispose();
     }
 
     [Fact]
-    public void FindKeyedTranslation_InvalidLanguage_Error()
+    public void FindTranslation_Keyed_Regex()
     {
-        var json = FindKeyedTranslationTool.FindKeyedTranslation("x", language: "NoSuchLang");
+        // regex：key 正则 ^Greeting$ 精确命中（50 分）。
+        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("^Greeting$", regex: true, language: "English"));
+        var data = en.RootElement.GetProperty("data");
+        Assert.Equal("keyed", data.GetProperty("kind").GetString());
+        Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
+        Assert.Equal(50, data.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
+        en.Dispose();
+
+        // 无效正则 → invalid_regex。
+        var bad = JsonDocument.Parse(FindTranslationTool.FindTranslation("[", regex: true, language: "English"));
+        Assert.Equal("invalid_regex", bad.RootElement.GetProperty("error").GetProperty("code").GetString());
+        bad.Dispose();
+    }
+
+    [Fact]
+    public void FindTranslation_DefInjected_DefNameAndField()
+    {
+        // defName 精确命中（100 分）→ English 注入 label。
+        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("MeleeWeapon_Knife", defInjected: true, language: "English"));
+        var data = en.RootElement.GetProperty("data");
+        Assert.Equal("defInjected", data.GetProperty("kind").GetString());
+        var m0 = data.GetProperty("matches")[0];
+        Assert.Equal("MeleeWeapon_Knife", m0.GetProperty("defName").GetString());
+        Assert.Equal("ThingDef", m0.GetProperty("defType").GetString());
+        Assert.Equal("label", m0.GetProperty("field").GetString());
+        Assert.Equal("Knife (EN)", m0.GetProperty("value").GetString());
+        Assert.Equal(100, m0.GetProperty("matchScore").GetInt32());
+        Assert.EndsWith("DefInjected/ThingDef/MeleeWeapon_Knife.xml", m0.GetProperty("file").GetString()!, StringComparison.OrdinalIgnoreCase);
+        en.Dispose();
+
+        // 中文：value 包含命中（25 分）。
+        var zh = JsonDocument.Parse(FindTranslationTool.FindTranslation("锋利的", defInjected: true, language: "ChineseSimplified"));
+        var zhData = zh.RootElement.GetProperty("data");
+        Assert.Equal("锋利的刀", zhData.GetProperty("matches")[0].GetProperty("value").GetString());
+        Assert.Equal(25, zhData.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
+        zh.Dispose();
+    }
+
+    [Fact]
+    public void FindTranslation_DefInjected_Regex()
+    {
+        // regex：defName 正则 ^Melee 命中（50 分）。
+        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("^Melee", defInjected: true, regex: true, language: "English"));
+        var data = en.RootElement.GetProperty("data");
+        Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
+        Assert.Equal(50, data.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
+        en.Dispose();
+    }
+
+    [Fact]
+    public void FindTranslation_InvalidLanguage_Error()
+    {
+        var json = FindTranslationTool.FindTranslation("x", language: "NoSuchLang");
         using var doc = JsonDocument.Parse(json);
         Assert.Equal("language_not_found", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
     }

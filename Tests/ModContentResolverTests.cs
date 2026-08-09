@@ -238,4 +238,33 @@ public class ModContentResolverTests : IDisposable
 
         Assert.Empty(ModContentResolver.CollectContentFiles(root, "Defs"));
     }
+
+    [Fact]
+    public void CollectLanguageFolders_ReturnsDirsThenTars()
+    {
+        var root = _temp.CreateDir("mod");
+        var langsDir = Path.Combine(root, "Languages");
+        Directory.CreateDirectory(Path.Combine(langsDir, "English"));
+        Directory.CreateDirectory(Path.Combine(langsDir, "ChineseSimplified (简体中文)"));
+        var tarPath = Path.Combine(langsDir, "French (Français).tar");
+        File.WriteAllText(tarPath, "");
+
+        var folders = ModContentResolver.CollectLanguageFolders(root);
+
+        // 顺序：真实目录在前，tar 在后（目录间顺序不保证）。
+        Assert.Equal(3, folders.Count);
+        Assert.Equal(2, folders.Take(2).Count(f => !f.IsTar));
+        Assert.True(folders.Take(2).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            .SetEquals(new[] { "English", "ChineseSimplified (简体中文)" }));
+        Assert.Equal("French (Français)", folders[2].Name); // tar 名去 ".tar" 后缀
+        Assert.True(folders[2].IsTar);
+        Assert.Equal(Path.GetFullPath(tarPath), folders[2].Path);
+    }
+
+    [Fact]
+    public void CollectLanguageFolders_MissingLanguagesDir_ReturnsEmpty()
+    {
+        var root = _temp.CreateDir("mod");
+        Assert.Empty(ModContentResolver.CollectLanguageFolders(root));
+    }
 }

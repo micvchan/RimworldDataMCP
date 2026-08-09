@@ -422,11 +422,14 @@ public sealed class DefCacheStore
                     var folderName = reader.GetString(0);
                     if (!langById.TryGetValue(folderName, out var lang)) continue;
                     var packId = reader.GetString(1);
+                    var dirPath = reader.GetString(3);
                     lang.Dirs.Add(new LanguageDir
                     {
                         Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
                         LoadFolder = reader.GetString(2),
-                        Path = reader.GetString(3),
+                        Path = dirPath,
+                        // 缓存不存 tar 标记：dir_path 以 ".tar" 结尾即 tar 语言包（真实语言目录不会以 ".tar" 结尾）。
+                        TarPath = dirPath.EndsWith(".tar", StringComparison.OrdinalIgnoreCase) ? dirPath : null,
                         FolderIdx = reader.GetInt32(4),
                         DirSeq = reader.GetInt64(5)
                     });
@@ -467,7 +470,7 @@ public sealed class DefCacheStore
         using (var cmd = conn.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT folder_name, def_type, def_name, field, value, is_placeholder, pack_id, load_folder, file, file_path
+                SELECT folder_name, def_type, def_name, field, value, is_placeholder, line, pack_id, load_folder, file, file_path
                 FROM def_injected WHERE version = $version
                 """;
             cmd.Parameters.AddWithValue("$version", version);
@@ -476,7 +479,7 @@ public sealed class DefCacheStore
             {
                 var folderName = reader.GetString(0);
                 if (!langById.TryGetValue(folderName, out var lang)) continue;
-                var packId = reader.GetString(6);
+                var packId = reader.GetString(7);
                 defInjected.Add(new DefInjectedEntry
                 {
                     Language = lang,
@@ -485,10 +488,11 @@ public sealed class DefCacheStore
                     Field = reader.GetString(3),
                     Value = reader.GetString(4),
                     IsPlaceholder = reader.GetInt32(5) != 0,
+                    Line = reader.IsDBNull(6) ? null : reader.GetInt32(6),
                     Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
-                    LoadFolder = reader.GetString(7),
-                    File = reader.GetString(8),
-                    FilePath = reader.GetString(9)
+                    LoadFolder = reader.GetString(8),
+                    File = reader.GetString(9),
+                    FilePath = reader.GetString(10)
                 });
             }
         }
@@ -820,6 +824,7 @@ public sealed class DefCacheStore
                     field TEXT NOT NULL,
                     value TEXT NOT NULL,
                     is_placeholder INTEGER NOT NULL,
+                    line INTEGER,
                     pack_id TEXT NOT NULL,
                     folder_idx INTEGER NOT NULL,
                     load_folder TEXT NOT NULL,
@@ -1390,11 +1395,11 @@ public sealed class DefCacheStore
         using var defInjected = conn.CreateCommand();
         defInjected.Transaction = tx;
         defInjected.CommandText = """
-            INSERT INTO def_injected (version, folder_name, def_type, def_name, field, value, is_placeholder, pack_id, folder_idx, load_folder, file, file_path)
-            VALUES ($version, $folder_name, $def_type, $def_name, $field, $value, $is_placeholder, $pack_id, $folder_idx, $load_folder, $file, $file_path)
+            INSERT INTO def_injected (version, folder_name, def_type, def_name, field, value, is_placeholder, line, pack_id, folder_idx, load_folder, file, file_path)
+            VALUES ($version, $folder_name, $def_type, $def_name, $field, $value, $is_placeholder, $line, $pack_id, $folder_idx, $load_folder, $file, $file_path)
             """;
         defInjected.Parameters.AddWithValue("$version", version);
-        foreach (var p in new[] { "$folder_name", "$def_type", "$def_name", "$field", "$value", "$is_placeholder", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path" })
+        foreach (var p in new[] { "$folder_name", "$def_type", "$def_name", "$field", "$value", "$is_placeholder", "$line", "$pack_id", "$folder_idx", "$load_folder", "$file", "$file_path" })
             defInjected.Parameters.AddWithValue(p, DBNull.Value);
         defInjected.Prepare();
         foreach (var map in loc.DefInjectedByLang.Values)
@@ -1407,6 +1412,7 @@ public sealed class DefCacheStore
                 defInjected.Parameters["$field"].Value = e.Field;
                 defInjected.Parameters["$value"].Value = e.Value;
                 defInjected.Parameters["$is_placeholder"].Value = e.IsPlaceholder ? 1 : 0;
+                defInjected.Parameters["$line"].Value = (object?)e.Line ?? DBNull.Value;
                 defInjected.Parameters["$pack_id"].Value = e.Pack.PackageId;
                 defInjected.Parameters["$folder_idx"].Value = FolderIdxOf(e.Language, e.Pack, e.FilePath);
                 defInjected.Parameters["$load_folder"].Value = e.LoadFolder;
