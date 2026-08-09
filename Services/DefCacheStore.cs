@@ -341,6 +341,7 @@ public sealed class DefCacheStore
             {
                 patches.Add(new PatchRecord
                 {
+                    PatchId = patchId,
                     Operation = operation,
                     Pack = packById.TryGetValue(packId, out var p) ? p : CreateFallbackPack(packId),
                     File = file,
@@ -597,6 +598,53 @@ public sealed class DefCacheStore
                 del.ExecuteNonQuery();
             }
             InsertPatches(conn, tx, version, patches);
+            tx.Commit();
+        }
+    }
+
+    /// <summary>
+    /// 定向更新补丁关联（patch_defs / patch_types）：只重写关联变化的补丁（按 PatchRecord.PatchId），
+    /// 替代 RebuildPatchIndex 的全量重写（文件级增量路径：8k+ 补丁全量重写 ~0.9s，此处只写变化者）。
+    /// 补丁行本身不变（ApplyFileChanges 已维护），仅关联行需要与内存中 delta 合并后的结果一致。
+    /// </summary>
+    public void UpdatePatchAssociations(string version, IEnumerable<PatchRecord> affectedPatches)
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(CachePath)) return;
+            using var conn = OpenConnection();
+            EnsureSchema(conn);
+            using var tx = conn.BeginTransaction(deferred: false);
+            var patchDefs = new BatchWriter(conn, tx,
+                "INSERT INTO patch_defs (version, patch_id, def_name) VALUES ", 3);
+            var patchTypes = new BatchWriter(conn, tx,
+                "INSERT INTO patch_types (version, patch_id, type) VALUES ", 3);
+            foreach (var patch in affectedPatches)
+            {
+                // 先删该补丁的旧关联行，再按内存中的新关联插入。
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM patch_defs WHERE version = $version AND patch_id = $patch_id";
+                    del.Parameters.AddWithValue("$version", version);
+                    del.Parameters.AddWithValue("$patch_id", patch.PatchId);
+                    del.ExecuteNonQuery();
+                }
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM patch_types WHERE version = $version AND patch_id = $patch_id";
+                    del.Parameters.AddWithValue("$version", version);
+                    del.Parameters.AddWithValue("$patch_id", patch.PatchId);
+                    del.ExecuteNonQuery();
+                }
+                foreach (var defName in patch.MatchedDefNames)
+                    patchDefs.Add(version, patch.PatchId, defName);
+                foreach (var type in patch.MatchedTypes)
+                    patchTypes.Add(version, patch.PatchId, type);
+            }
+            patchDefs.Flush();
+            patchTypes.Flush();
             tx.Commit();
         }
     }
@@ -1027,12 +1075,18 @@ public sealed class DefCacheStore
         var rows = new List<(int PatchId, PatchRecord Patch)>();
         int patchId = 0;
         foreach (var patch in patches)
-            rows.Add((++patchId, patch));
+        {
+            patch.PatchId = ++patchId; // 同步内存补丁的 patch_id，供定向索引更新定位
+            rows.Add((patchId, patch));
+        }
         InsertPatchesBatched(conn, tx, version, rows);
     }
 
     private static void InsertPatch(SqliteConnection conn, SqliteTransaction tx, string version, int patchId, PatchRecord patch)
-        => InsertPatchesBatched(conn, tx, version, new[] { (patchId, patch) });
+    {
+        patch.PatchId = patchId; // 增量插入时同步内存补丁的 patch_id
+        InsertPatchesBatched(conn, tx, version, new[] { (patchId, patch) });
+    }
 
     /// <summary>批量写补丁行 + 关联行（patch_defs / patch_types，多行 VALUES），替换逐关联行新建 Command。</summary>
     private static void InsertPatchesBatched(

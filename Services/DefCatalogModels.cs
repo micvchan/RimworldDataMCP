@@ -212,6 +212,9 @@ public sealed record PatchRecord
 
     /// <summary>操作元素完整 XML。</summary>
     public required string RawXml { get; init; }
+
+    /// <summary>SQLite 缓存中的 patch_id（1..N；写入时分配、读取时还原，定向更新补丁索引用）。</summary>
+    internal int PatchId { get; set; }
 }
 
 /// <summary>文件级指纹（缓存校验/增量更新的最小单位）。</summary>

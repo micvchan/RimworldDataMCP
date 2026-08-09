@@ -144,12 +144,50 @@ public sealed class DefCatalogService
                             var (changes, languages) = BuildFileChanges(discovery, diff, timings);
                             Perf($"parse done {timings.ParseMs}ms changes={changes.Count}（文件级增量）");
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(versionKey, changes, languages));
-                            var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
-                            db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
-                                rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
-                                BuildIncrementalPatchRecompute(changes)));
-                            Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（文件级增量，recompute）");
-                            timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
+                            var patchRecompute = BuildIncrementalPatchRecompute(changes);
+
+                            // ①（P0-3）内存 record 集套用：语言文件未变且内存有上一构建时，以它为基删旧加新
+                            // （跳过 ReadAllRows 全量行读取 ~1.9s）；语言文件变了 → 回退 ReadAllRows（生效条目需
+                            // 由 SQLite RecomputeEffective 重算）。SQLite 侧已由 ApplyFileChanges 维护，两侧一致。
+                            DefRecord[] defs;
+                            TemplateRecord[] templates;
+                            PatchRecord[] patches;
+                            LocalizationBuildData localization;
+                            var reusedPrevDb = _databases.TryGetValue(DbCacheKey(versionKey, includeInactive), out var prevDb)
+                                               && !changes.Any(c => c.FileKind == FileKind.Languages);
+                            if (reusedPrevDb)
+                            {
+                                Perf("cacheRead start（内存复用：跳过 ReadAllRows）");
+                                (defs, templates, patches) = ApplyIncrementalChanges(prevDb!, changes);
+                                localization = ReuseLocalizationBuildData(prevDb!);
+                            }
+                            else
+                            {
+                                var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
+                                defs = rows.Defs.ToArray();
+                                templates = rows.Templates.ToArray();
+                                patches = rows.Patches.ToArray();
+                                localization = rows.Localization;
+                            }
+
+                            db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, defs, templates, patches,
+                                discovery.Fingerprint, discovery.InstalledOrActive, localization, patchRecompute));
+                            if (reusedPrevDb && changes.Any(c => c.Templates is { Count: > 0 }))
+                            {
+                                // 内存复用共享 DefRecord：模板（含父模板）变化会改变继承链，失效全部 Resolved 缓存。
+                                foreach (var def in db.Defs) def.Resolved = null;
+                            }
+                            // ②（P0-4）定向补丁索引更新：只重写关联变化的补丁，替代 RebuildPatchIndex 全量重写
+                            // （8k+ 补丁重写 ~0.9s）。patch_id 缺失（旧数据）时回退全量重写。
+                            if (patchRecompute.AffectedPatchIds is { Count: > 0 } affectedIds)
+                            {
+                                var affected = db.Patches.Where(p => affectedIds.ContainsKey(p.PatchId)).ToList();
+                                if (affected.All(p => p.PatchId > 0))
+                                    timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdatePatchAssociations(versionKey, affected));
+                                else
+                                    timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
+                            }
+                            Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（文件级增量，delta recompute）");
                             if (packOrderChanged || activeOrderChanged)
                                 timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
                             updateMode = "incremental";
@@ -188,7 +226,8 @@ public sealed class DefCatalogService
 
             sw.Stop();
             _databases[DbCacheKey(versionKey, includeInactive)] = db;
-            foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
+            // 索引器赋值（非 TryAdd）：内存增量复用共享 DefRecord 时须重映射到新库，避免继承解析走旧库。
+            foreach (var def in db.Defs) _defOwners[def] = db;
             Perf($"initialize done updateMode={updateMode} totalMs={sw.ElapsedMilliseconds} defCount={db.Stats.DefCount} "
                  + $"timings[discover={timings.DiscoverMs} parse={timings.ParseMs} index={timings.IndexMs} "
                  + $"cacheRead={timings.CacheReadMs} cacheWrite={timings.CacheWriteMs} diff={timings.DiffMs}]");
@@ -1867,80 +1906,125 @@ public sealed class DefCatalogService
         const int ProgressStep = 2000;
         Perf($"recompute start patches={patchCount} mode=delta changedDefs={changedNodes.Count} " +
              $"fullRecomputeFiles={fullRecomputeFiles?.Count ?? 0} pathological={patches.Count(p => p.XPaths.Any(x => PathologicalXpathNeedsRecompute(x, changedTypes)))}");
+        var affectedIds = options.AffectedPatchIds ?? new ConcurrentDictionary<int, byte>();
+        // 失去全部 defName 命中、type 级状态未知的补丁 → 阶段 2 在完整文档上复核（定向索引更新需精确关联）。
+        var reverify = new List<PatchRecord>();
+        var reverifyLock = new object();
         Parallel.ForEach(patches, patch =>
         {
-            if (fullRecomputeFiles?.Contains((patch.Pack.PackageId, patch.File)) == true
-                || patch.XPaths.Any(x => PathologicalXpathNeedsRecompute(x, changedTypes)))
+            if (fullRecomputeFiles?.Contains((patch.Pack.PackageId, patch.File)) == true)
             {
-                // 变更补丁文件 / 病态 xpath：在完整文档上重算全部关联。
+                // 变更补丁文件：ApplyFileChanges 已重插该文件补丁行（关联为空），须按新关联重写。
                 ApplyPatchMatches(patch, analyzer!);
+                affectedIds.TryAdd(patch.PatchId, 0);
+            }
+            else if (patch.XPaths.Any(x => PathologicalXpathNeedsRecompute(x, changedTypes)))
+            {
+                // 病态 xpath（目标类型有变更）：完整文档重算；结果与存储一致则无需重写。
+                var oldDefs = new HashSet<string>(patch.MatchedDefNames, StringComparer.OrdinalIgnoreCase);
+                var oldTypes = new HashSet<string>(patch.MatchedTypes, StringComparer.OrdinalIgnoreCase);
+                ApplyPatchMatches(patch, analyzer!);
+                if (!oldDefs.SetEquals(patch.MatchedDefNames) || !oldTypes.SetEquals(patch.MatchedTypes))
+                    affectedIds.TryAdd(patch.PatchId, 0);
             }
             else
             {
-                // 剔除已删除文件的 defName。
+                var changed = false;
+                var hadDefNames = patch.MatchedDefNames.Count > 0;
+                // 剔除已删除文件的 defName / 已无任何 def 的类型（与全量重算一致）。
                 if (patch.MatchedDefNames.Count > 0)
-                    patch.MatchedDefNames.RemoveWhere(dn => !newDefNames.Contains(dn));
+                    changed |= patch.MatchedDefNames.RemoveWhere(dn => !newDefNames.Contains(dn)) > 0;
+                if (patch.MatchedTypes.Count > 0)
+                    changed |= patch.MatchedTypes.RemoveWhere(t => !defsByType.ContainsKey(t)) > 0;
 
-                if (smallAnalyzer == null) { /* 无 def 变更：关联已正确（仅可能剔除），无需增补 */ }
-                else if (patch.MatchedTypes.Count > 0 && patch.MatchedDefNames.Count == 0)
+                if (smallAnalyzer != null)
                 {
-                    // 原 type 级补丁：保持 defName 关联为空；defName 谓词 xpath（此前零命中、现命中）
-                    // 增补 defName；predicate-less xpath 仅刷新类型。
-                    foreach (var xpath in patch.XPaths)
+                    if (patch.MatchedTypes.Count > 0 && patch.MatchedDefNames.Count == 0)
                     {
-                        if (!XpathMayMatchChanged(xpath, changedDefNames, changedTypes)) continue;
-                        var r = smallAnalyzer.Match(xpath);
-                        if (!r.IsValid || r.MatchedNodeCount == 0) continue;
-                        if (r.HasDefNamePredicate)
+                        // 原 type 级补丁：保持 defName 关联为空；defName 谓词 xpath（此前零命中、现命中）
+                        // 增补 defName；predicate-less xpath 仅刷新类型。
+                        foreach (var xpath in patch.XPaths)
                         {
-                            patch.MatchedDefNames.UnionWith(r.DefNames);
-                            patch.MatchedTypes.UnionWith(r.Types);
-                        }
-                        else
-                        {
-                            patch.MatchedTypes.UnionWith(r.Types);
-                        }
-                    }
-                }
-                else
-                {
-                    // 常规补丁：变更 def 命中者增补进关联；predicate-less xpath 按完整文档 def 集做 type 级判定。
-                    var fullMatched = new HashSet<string>(patch.MatchedDefNames, StringComparer.OrdinalIgnoreCase);
-                    foreach (var xpath in patch.XPaths)
-                    {
-                        if (!XpathMayMatchChanged(xpath, changedDefNames, changedTypes)) continue;
-                        var r = smallAnalyzer.Match(xpath);
-                        if (!r.IsValid || r.MatchedNodeCount == 0) continue;
-                        if (r.HasDefNamePredicate)
-                        {
-                            patch.MatchedDefNames.UnionWith(r.DefNames);
-                            patch.MatchedTypes.UnionWith(r.Types);
-                            fullMatched.UnionWith(r.DefNames);
-                        }
-                        else
-                        {
-                            var typeLevel = r.Types.Count > 0
-                                            && r.Types.All(t => defsByType.TryGetValue(t, out var all)
-                                                                && all.Count > 0 && all.IsSubsetOf(fullMatched));
-                            if (typeLevel)
+                            if (!XpathMayMatchChanged(xpath, changedDefNames, changedTypes)) continue;
+                            var r = smallAnalyzer.Match(xpath);
+                            if (!r.IsValid || r.MatchedNodeCount == 0) continue;
+                            var beforeDefs = patch.MatchedDefNames.Count;
+                            var beforeTypes = patch.MatchedTypes.Count;
+                            if (r.HasDefNamePredicate)
                             {
-                                // 命中该类型全部 def → type 级：保持 defName 关联为空，仅记录类型。
+                                patch.MatchedDefNames.UnionWith(r.DefNames);
                                 patch.MatchedTypes.UnionWith(r.Types);
                             }
                             else
+                            {
+                                patch.MatchedTypes.UnionWith(r.Types);
+                            }
+                            changed |= patch.MatchedDefNames.Count != beforeDefs || patch.MatchedTypes.Count != beforeTypes;
+                        }
+                    }
+                    else
+                    {
+                        // 常规补丁：变更 def 命中者增补进关联；predicate-less xpath 按完整文档 def 集做 type 级判定。
+                        var fullMatched = new HashSet<string>(patch.MatchedDefNames, StringComparer.OrdinalIgnoreCase);
+                        foreach (var xpath in patch.XPaths)
+                        {
+                            if (!XpathMayMatchChanged(xpath, changedDefNames, changedTypes)) continue;
+                            var r = smallAnalyzer.Match(xpath);
+                            if (!r.IsValid || r.MatchedNodeCount == 0) continue;
+                            var beforeDefs = patch.MatchedDefNames.Count;
+                            var beforeTypes = patch.MatchedTypes.Count;
+                            if (r.HasDefNamePredicate)
                             {
                                 patch.MatchedDefNames.UnionWith(r.DefNames);
                                 patch.MatchedTypes.UnionWith(r.Types);
                                 fullMatched.UnionWith(r.DefNames);
                             }
+                            else
+                            {
+                                var typeLevel = r.Types.Count > 0
+                                                && r.Types.All(t => defsByType.TryGetValue(t, out var all)
+                                                                    && all.Count > 0 && all.IsSubsetOf(fullMatched));
+                                if (typeLevel)
+                                {
+                                    // 命中该类型全部 def → type 级：保持 defName 关联为空，仅记录类型。
+                                    patch.MatchedTypes.UnionWith(r.Types);
+                                }
+                                else
+                                {
+                                    patch.MatchedDefNames.UnionWith(r.DefNames);
+                                    patch.MatchedTypes.UnionWith(r.Types);
+                                    fullMatched.UnionWith(r.DefNames);
+                                }
+                            }
+                            changed |= patch.MatchedDefNames.Count != beforeDefs || patch.MatchedTypes.Count != beforeTypes;
                         }
                     }
                 }
+
+                // 非 type 级补丁失去全部 defName 命中：其 type 级状态未知（可能已零命中），
+                // 须在完整文档上复核，避免查询将其实时误判为 type 级。
+                if (hadDefNames && patch.MatchedDefNames.Count == 0)
+                {
+                    lock (reverifyLock) reverify.Add(patch);
+                    changed = true;
+                }
+                if (changed) affectedIds.TryAdd(patch.PatchId, 0);
             }
             var done = Interlocked.Increment(ref completed);
             if (done == patchCount || done % ProgressStep == 0)
                 Perf($"recompute progress {done}/{patchCount} elapsed={recomputeSw.ElapsedMilliseconds}ms cache={smallAnalyzer?.MatchCount ?? 0}");
         });
+
+        // 阶段 2：复核失去全部 defName 命中的补丁（需完整文档分析器；仅此类补丁存在时才构建）。
+        if (reverify.Count > 0)
+        {
+            analyzer ??= new XpathAnalyzer(ToAnalyzerNodes(defs, templates));
+            foreach (var patch in reverify)
+            {
+                ApplyPatchMatches(patch, analyzer!);
+                affectedIds.TryAdd(patch.PatchId, 0);
+            }
+        }
         return analyzer;
     }
 
@@ -2139,7 +2223,7 @@ public sealed class DefCatalogService
             discovery.Fingerprint, discovery.InstalledOrActive, parsed.Localization,
             PatchRecomputeOptions.Full));
         Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（全量，recompute）");
-        foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
+        foreach (var def in db.Defs) _defOwners[def] = db;
         return (db, discovery.ActiveModsKnown);
     }
 
@@ -2288,6 +2372,64 @@ public sealed class DefCatalogService
             ChangedDefs = changedDefs,
             ChangedTemplates = changedTemplates,
             FullRecomputePatchFiles = fullRecomputePatchFiles
+        };
+    }
+
+    /// <summary>
+    /// ①（P0-3）以内存中上一构建的 DefDatabase 为基，按 FileChange 删旧加新生成更新后的
+    /// def/模板/补丁数组（跳过 ReadAllRows 全量行读取）。仅适用于无语言文件变更的场景。
+    /// 数组无需整体重排：BuildDefDatabase 内部按 (loadOrder, file, seq) 排序，
+    /// 同 (loadOrder, file) 组的有效 def 判定只依赖组内 seq 序（旧记录保持原序，新记录为解析序）。
+    /// </summary>
+    private static (DefRecord[] Defs, TemplateRecord[] Templates, PatchRecord[] Patches) ApplyIncrementalChanges(
+        DefDatabase prevDb, IReadOnlyList<FileChange> changes)
+    {
+        var affectedFiles = new HashSet<(string PackId, string File)>(PackFileComparer.Instance);
+        var newDefs = new List<DefRecord>();
+        var newTemplates = new List<TemplateRecord>();
+        var newPatches = new List<PatchRecord>();
+        foreach (var change in changes)
+        {
+            affectedFiles.Add((change.PackId, change.File));
+            if (change.Kind == ChangeKind.Removed) continue;
+            if (change.Defs is { Count: > 0 }) newDefs.AddRange(change.Defs);
+            if (change.Templates is { Count: > 0 }) newTemplates.AddRange(change.Templates);
+            if (change.Patches is { Count: > 0 }) newPatches.AddRange(change.Patches);
+        }
+
+        // 上一构建的加载顺序可能已过期（包顺序变化），BuildDefDatabase 内部按本次 packs 的
+        // loadOrder 统一排序（LoadOrderedPack 按 packageId 解析），此处无需处理顺序。
+        var defs = new List<DefRecord>(Math.Max(0, prevDb.Defs.Count - affectedFiles.Count) + newDefs.Count);
+        foreach (var d in prevDb.Defs)
+            if (!affectedFiles.Contains((d.Pack.PackageId, d.File))) defs.Add(d);
+        defs.AddRange(newDefs);
+
+        var templates = new List<TemplateRecord>(Math.Max(0, prevDb.Templates.Count - affectedFiles.Count) + newTemplates.Count);
+        foreach (var t in prevDb.Templates)
+            if (!affectedFiles.Contains((t.Pack.PackageId, t.File))) templates.Add(t);
+        templates.AddRange(newTemplates);
+
+        // 补丁顺序无关正确性（查询按关联集合工作），保持旧序 + 新补丁追加即可；PatchId 已由 ApplyFileChanges 同步。
+        var patches = new List<PatchRecord>(Math.Max(0, prevDb.Patches.Count - affectedFiles.Count) + newPatches.Count);
+        foreach (var p in prevDb.Patches)
+            if (!affectedFiles.Contains((p.Pack.PackageId, p.File))) patches.Add(p);
+        patches.AddRange(newPatches);
+
+        return (defs.ToArray(), templates.ToArray(), patches.ToArray());
+    }
+
+    /// <summary>①（P0-3）无语言变更时复用内存 LocalizationIndex 的生效条目（零读取，~O(生效条目) 重构）。</summary>
+    private static LocalizationBuildData ReuseLocalizationBuildData(DefDatabase prevDb)
+    {
+        var keyed = new List<KeyedEntry>();
+        foreach (var map in prevDb.Localization.KeyedByLang.Values) keyed.AddRange(map.Values);
+        var defInjected = new List<DefInjectedEntry>();
+        foreach (var map in prevDb.Localization.DefInjectedByLang.Values) defInjected.AddRange(map.Values);
+        return new LocalizationBuildData
+        {
+            Languages = prevDb.Localization.Languages,
+            EffectiveKeyed = keyed,
+            EffectiveDefInjected = defInjected
         };
     }
 
@@ -2713,6 +2855,9 @@ public sealed class DefCatalogService
 
         /// <summary>本次变更新增/修改的模板（含 Name-only，供 @Name 匹配）。</summary>
         public IReadOnlyList<TemplateRecord> ChangedTemplates { get; init; } = Array.Empty<TemplateRecord>();
+
+        /// <summary>delta 重算后填写：关联发生变化的补丁 patch_id（定向重写 patch_defs/patch_types 用，P0-4）。</summary>
+        public ConcurrentDictionary<int, byte> AffectedPatchIds { get; init; } = new();
     }
 
     private sealed record PackEntry(ContentPack Pack, ModRecord? Mod);
