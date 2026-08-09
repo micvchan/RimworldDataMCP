@@ -248,7 +248,7 @@ Returned fields (inside `data`, default `verbose=false`):
 | `version` | string | Build version (e.g. `1.6`) |
 | `updateMode` | string | `cache-hit` / `incremental` / `full` |
 | `loadedContentPackCounts` | object | Content pack counts breakdown: `game`/`local`/`workshop` (int) |
-| `defCount` | int | Number of Defs |
+| `defCount` | int | Number of effective Defs (counted by the `(type, defName)` composite: different types may share a defName, and each cross-type same-name def counts separately) |
 | `templateCount` | int | Number of templates |
 | `patchOperationCount` | int | Number of patch operations |
 | `languageCount` | int | Number of languages |
@@ -270,7 +270,7 @@ Error codes: `invalid_version` (`version` is not in `major.minor` form), `game_v
 
 #### `get_def_data`
 
-Queries a single Def's **post-inheritance-merge** complete XML by `defName` (required argument `defName`).
+Queries a single Def's **post-inheritance-merge** complete XML by `defName` (required argument `defName`). In RimWorld a defName is unique only within its Def type — **different types may share the same defName** (e.g. BiomeDef and FeatureDef both named `TemperateForest`). When the same defName spans multiple types, pass `type` to disambiguate, otherwise `def_ambiguous` is raised.
 
 Returned fields (inside `data`):
 
@@ -296,13 +296,13 @@ Arguments:
 | Argument | Default | Description |
 |---|---|---|
 | `defName` | — | Def name (required) |
-| `type` | `null` | Optional Def type (disambiguates defName patterns; treated as not found if it does not match the hit's type) |
+| `type` | `null` | Optional Def type (case-insensitive): pins down the type when the same defName spans multiple types; treated as not found if it does not match the hit's type |
 | `version` | `current` | Target version |
 | `injectTranslation` | `false` | When `true`, returns the XML with translations injected (DefInjected scalar fields overridden, missing elements filled in) |
 | `language` | `active` | Language used for injection (friendlyNameEnglish); when omitted or `"active"`, uses the active language |
 | `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
-Error codes: `def_not_found` (no match; hints point to `search_defs`), `invalid_version`, `game_version_unknown`.
+Error codes: `def_not_found` (no match; hints point to `search_defs`), `def_ambiguous` (no `type` given and the same defName spans multiple types; pass `type` to pin it down), `invalid_version`, `game_version_unknown`.
 
 Use [`get_def_template`](#get_def_template) for templates; use [`search_def_templates`](#search_def_templates) for template search.
 
@@ -392,7 +392,7 @@ Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `
 
 #### `get_def_patches`
 
-Returns the patch XML that could affect a Def by `defName`, top 5 by default. Relevance is determined with **the same XPath evaluation the game uses** (**without applying patches**): all raw Def/template nodes are merged into a unified `<Defs>` document (replicating `LoadedModManager.CombineIntoUnifiedXML`), and each patch `<xPath>` is evaluated with `SelectNodes` (replicating `PatchOperation.ApplyWorker`), supporting hits on **single or multiple Defs** (any XPath 1.0 such as `or`/`and`, `contains()`, numeric comparisons, case-sensitive):
+Returns the patch XML that could affect a Def by `defName`, top 5 by default. Relevance is determined with **the same XPath evaluation the game uses** (**without applying patches**): all raw Def/template nodes are merged into a unified `<Defs>` document (replicating `LoadedModManager.CombineIntoUnifiedXML`), and each patch `<xPath>` is evaluated with `SelectNodes` (replicating `PatchOperation.ApplyWorker`), supporting hits on **single or multiple Defs** (any XPath 1.0 such as `or`/`and`, `contains()`, numeric comparisons, case-sensitive). For same-defName cross-type defs, use `type` to pin down the target Def (which determines the type-level patch scope):
 
 - defName-level (xpath contains a `defName="..."` predicate or conditionally hits a subset): exact hit, highest priority, `matchLevel="defName"`;
 - type-level (no defName predicate and hits all Defs of that type, e.g. `Defs/<type>`): hits all Defs of that type, `matchLevel="type"`, always returned.
@@ -425,18 +425,19 @@ Arguments:
 | Argument | Default | Description |
 |---|---|---|
 | `defName` | — | Def name (required) |
+| `type` | `null` | Optional Def type (case-insensitive): pins down the type when the same defName spans multiple types |
 | `limit` | `5` | Maximum number of results (0=all, actually capped at 50) |
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
 | `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
 
-Error codes: `def_not_found` (the database has no such defName), `invalid_version`, `game_version_unknown`.
+Error codes: `def_not_found` (the database has no such defName), `def_ambiguous` (no `type` given and the same defName spans multiple types), `invalid_version`, `game_version_unknown`.
 
 #### `search_defs`
 
 Searches **valid** Defs by defName, translated label, or description string (by regex when `regex=true`), optionally filtered by `type` (Def type) and `mod` (package ID/directory name), sorted by match quality, returning the top 10 by default. label/description use translated text (specified by `language`, default the active language; falls back to the default language English, then to the raw value, when a translation is missing). Unified in-memory linear scan (search frequency is low; initialization first, no SQLite/FTS acceleration).
 
-Optional `xpath=true`: treats `query` as an XPath 1.0 expression to retrieve Defs over the unified Defs document (game-style `SelectNodes`, case-sensitive, can hit single or multiple Defs, e.g. `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`, `query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`). With `xpath=true`, `regex`/`type`/`language` are ignored while `mod` still applies (post-filters sources of the xpath hit results); the response also includes `matchedTemplateCount` (number of distinct template identifiers hit by xpath, deduplicated; valid Defs are returned in results, and when only templates are hit `results` is empty, which can be used to confirm). xpath-mode results do not include `matchScore` (only plain-text/regex searches have it) and are sorted by defName.
+Optional `xpath=true`: treats `query` as an XPath 1.0 expression to retrieve Defs over the unified Defs document (game-style `SelectNodes`, case-sensitive, can hit single or multiple Defs, e.g. `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`, `query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`). With `xpath=true`, `regex`/`type`/`language` are ignored while `mod` still applies (post-filters sources of the xpath hit results); the response also includes `matchedTemplateCount` (number of distinct template identifiers hit by xpath, deduplicated; valid Defs are returned in results, and when only templates are hit `results` is empty, which can be used to confirm). xpath-mode results do not include `matchScore` (only plain-text/regex searches have it) and are sorted by defName. Hit results are resolved to the effective Def of the matched **(type, defName)** pair — cross-type same-name defs each resolve to their own type (e.g. `Defs/BiomeDef[defName="TemperateForest"]` returns the BiomeDef, `Defs/FeatureDef[...]` returns the FeatureDef), no longer drifting to the wrong type.
 
 > **Important**: the unified Defs document is built from **raw (pre-inheritance) XML** nodes — the same semantics as the game's patch `xPath`. Fields inherited from templates (e.g. `category` inherited from `BuildingBase`) do **not** exist in the raw XML and cannot be matched. Query fields that actually exist in the raw XML — such as `@ParentName`, `@Name`, `defName`, `label`, `description`, `statBases` — e.g. `Defs/ThingDef[@ParentName=\"BuildingBase\" and contains(defName, \"Factory\")]`. To filter by post-inheritance fields, use `get_def_data` on the merged XML instead.
 
@@ -612,6 +613,7 @@ Error codes: `invalid_regex` (invalid regex), `language_not_found` (invalid lang
 ### Def Database
 
 - **Build scope**: All `Defs` and `Patches` XML from game data (`Data/Core` and DLCs) + active local/Workshop mods (with `includeInactive=true`, inactive mods are appended to the end of the load order), plus each content pack's `Languages` directory (DefInjected and Keyed).
+- **defName uniqueness**: In RimWorld a defName is unique only within one Def type; different types may share the same defName (e.g. BiomeDef and FeatureDef both named `TemperateForest`). "Effective Defs" are keyed by the **(type, defName)** composite: within the same type the last-loaded (highest loadOrder) wins, while cross-type same-name defs each stay independent; `defCount` is counted the same way.
 - **Query scope**: All query tools (`list_def_types` / `list_defs_by_type` / `search_defs` / `get_def_data` / `get_def_patches` / `get_def_template` / `search_def_templates` / `list_languages` / `find_translation`) default to active content only; pass `includeInactive=true` to query the database that also contains inactive mods (the two scopes are cached separately, so a prior `initialize_def_database(includeInactive=true)` is recommended before querying inactive content).
 - **Caching and incremental updates**: Persisted to `defdb.db`. When XML files change (mtime/length or added/removed), only the affected files are re-parsed and partially updated (`updateMode="incremental"`, reporting `changedFiles`/`addedFiles`/`removedFiles`); if no files changed, the cache is loaded directly (`cache-hit`); a full rebuild only happens with `forceRefresh=true`.
 - **Search**: Unified in-memory linear scan (initialization-first: no SQLite/FTS search index is built because search frequency is low and the indexing cost for writes is not worth it).

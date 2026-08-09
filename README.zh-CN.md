@@ -248,7 +248,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `version` | string | 构建版本（如 `1.6`） |
 | `updateMode` | string | `cache-hit` / `incremental` / `full` |
 | `loadedContentPackCounts` | object | 内容包数分项：`game`/`local`/`workshop`（int） |
-| `defCount` | int | Def 数量 |
+| `defCount` | int | 有效 Def 数量（按「(类型, defName)」计数：不同类型 Def 可重名，跨类型同名各计 1 个） |
 | `templateCount` | int | 模板数量 |
 | `patchOperationCount` | int | 补丁操作数量 |
 | `languageCount` | int | 语言数量 |
@@ -270,7 +270,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `get_def_data`
 
-按 `defName` 查询单个 Def 的**继承合并后**完整 XML（必填参数 `defName`）。
+按 `defName` 查询单个 Def 的**继承合并后**完整 XML（必填参数 `defName`）。RimWorld 中 defName 仅在同一类型内唯一、**不同类型可重名**（如 BiomeDef 与 FeatureDef 同为 `TemperateForest`），同名横跨多个类型时必须传 `type` 精确指定，否则抛 `def_ambiguous`。
 
 返回字段（`data` 内）：
 
@@ -296,13 +296,13 @@ dotnet build RimworldDataServer.slnx -c Release
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `defName` | — | Def 名称（必填） |
-| `type` | `null` | 可选的 Def 类型（defName 模式消歧，与命中项类型不匹配时视为未找到） |
+| `type` | `null` | 可选的 Def 类型（忽略大小写）：跨类型同名的 defName 用它精确指定要查询的类型；与命中项类型不匹配时视为未找到 |
 | `version` | `current` | 目标版本 |
 | `injectTranslation` | `false` | `true` 时返回注入翻译后的 XML（DefInjected 标量字段覆盖，缺失元素补齐） |
 | `language` | `active` | 注入所用语言（friendlyNameEnglish）；省略或 `"active"` 使用激活语言 |
 | `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
-错误码：`def_not_found`（无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+错误码：`def_not_found`（无匹配，hints 指向 `search_defs`）、`def_ambiguous`（未传 `type` 且同名 Def 横跨多个类型，需传 `type` 精确指定）、`invalid_version`、`game_version_unknown`。
 
 查询模板请用 [`get_def_template`](#get_def_template)；模板搜索用 [`search_def_templates`](#search_def_templates)。
 
@@ -392,7 +392,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `get_def_patches`
 
-按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）：
+按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）。跨类型同名的 defName 用 `type` 精确指定目标 Def（决定类型级补丁范围）：
 
 - defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
 - 类型级（无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`，始终返回。
@@ -425,18 +425,19 @@ dotnet build RimworldDataServer.slnx -c Release
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `defName` | — | Def 名称（必填） |
+| `type` | `null` | 可选的 Def 类型（忽略大小写）：跨类型同名的 defName 用它精确指定要查询的类型 |
 | `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 | `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |
 
-错误码：`def_not_found`（数据库无该 defName）、`invalid_version`、`game_version_unknown`。
+错误码：`def_not_found`（数据库无该 defName）、`def_ambiguous`（未传 `type` 且同名 Def 横跨多个类型）、`invalid_version`、`game_version_unknown`。
 
 #### `search_defs`
 
 按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedTemplateCount`（xpath 命中的模板标识符数，去重；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedTemplateCount`（xpath 命中的模板标识符数，去重；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。命中结果按「(类型, defName)」解析为对应类型的有效 Def——跨类型同名时各归其类型（如 `Defs/BiomeDef[defName="TemperateForest"]` 返回 BiomeDef，`Defs/FeatureDef[...]` 返回 FeatureDef），不再漂移。
 
 > **重要**：统一 Defs 文档由**继承前（原始）XML** 节点构成，与游戏补丁 xPath 语义一致。从模板继承的字段（如 `category` 继承自 `BuildingBase`）在原始 XML 中**不存在**，无法被匹配；应查询原始 XML 中真实存在的字段（如 `@ParentName`、`@Name`、`defName`、`label`、`description`、`statBases` 等），例如 `Defs/ThingDef[@ParentName=\"BuildingBase\" and contains(defName, \"Factory\")]`。需要按继承合并后的字段过滤时，请改用 `get_def_data` 查看合并 XML。
 
@@ -612,6 +613,7 @@ dotnet build RimworldDataServer.slnx -c Release
 ### Def 数据库
 
 - **构建范围**：游戏数据（`Data/Core` 与 DLC）+ 已激活的本地/创意工坊 mod（`includeInactive=true` 追加未激活 mod 到加载顺序队尾）的全部 `Defs` 与 `Patches` XML，以及各内容包 `Languages` 目录（DefInjected 与 Keyed）。
+- **defName 唯一性**：RimWorld 中 defName 仅在同一 Def 类型内唯一、不同类型可重名（如 BiomeDef 与 FeatureDef 同为 `TemperateForest`）。「有效 Def」按「(类型, defName)」复合键区分：同类型内 loadOrder 最大者生效，跨类型同名各自独立；`defCount` 也按此计数。
 - **查询范围**：全部查询工具（`list_def_types` / `list_defs_by_type` / `search_defs` / `get_def_data` / `get_def_patches` / `get_def_template` / `search_def_templates` / `list_languages` / `find_translation`）默认仅查询已激活内容；传入 `includeInactive=true` 可查询含未激活 mod 的数据库（两种范围分开缓存，查询未激活内容前建议先 `initialize_def_database(includeInactive=true)` 预构建）。
 - **缓存与增量更新**：持久化到 `defdb.db`。XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新（`updateMode="incremental"`，报告 `changedFiles`/`addedFiles`/`removedFiles`）；文件无变化直接加载缓存（`cache-hit`）；`forceRefresh=true` 才全量重建。
 - **搜索**：统一内存线性扫描（初始化优先：不建 SQLite/FTS 搜索索引，搜索频率低，不值得为写入付出索引开销）。

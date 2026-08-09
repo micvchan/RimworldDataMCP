@@ -17,7 +17,7 @@ public partial class Program
     3. 本地化数据：覆盖全部加载内容包的 Languages 目录——DefInjected（按 defName 注入的 Def 字段翻译）与 Keyed（键值对翻译），随 defdb.db 一起持久化与增量更新。
 
     核心概念（决定用哪组工具）：
-    - Def 是 Rimworld 游戏数据的 XML 定义节点（如 ThingDef、RecipeDef），以 defName 唯一标识。游戏用 XML 继承（Verse.XmlInheritance）组织 Def：带 Name 属性的节点称为「模板」，具体 Def 通过 ParentName 引用模板，按全局 loadOrder 选择父节点并继承其内容（Inherit=False 整体替换、标量覆盖、li 追加、同名递归合并）。
+    - Def 是 Rimworld 游戏数据的 XML 定义节点（如 ThingDef、RecipeDef），以 defName 标识；defName 仅在同一 Def 类型内唯一，不同类型可重名（如 BiomeDef 与 FeatureDef 同为 TemperateForest），跨类型同名时 get_def_data / get_def_patches 需传 type 精确指定。游戏用 XML 继承（Verse.XmlInheritance）组织 Def：带 Name 属性的节点称为「模板」，具体 Def 通过 ParentName 引用模板，按全局 loadOrder 选择父节点并继承其内容（Inherit=False 整体替换、标量覆盖、li 追加、同名递归合并）。
     - 同一 Def 有两种形态：「有效 Def」（继承合并后，数据完整）与「原始定义/模板」（继承前，未合并，数据不完整），两者用不同工具查询：get_def_data / search_defs / list_defs_by_type / list_def_types / get_def_patches 面向有效 Def；get_def_template / search_def_templates 面向原始定义/模板。若查到的 Def 数据不完整、与模板等价，说明拿到的是原始定义形态，应改用有效 Def 工具。
     - get_def_patches 返回可能影响目标 Def 的补丁
 
@@ -40,7 +40,7 @@ public partial class Program
         3. Localization data: Covers the Languages directories of all loaded content packs — DefInjected (per-defName injected Def field translations) and Keyed (key-value translations), persisted and incrementally updated together with defdb.db.
 
         Core concepts (determine which set of tools to use):
-        - A Def is an XML definition node of RimWorld game data (e.g. ThingDef, RecipeDef), uniquely identified by defName. The game organizes Defs with XML inheritance (Verse.XmlInheritance): nodes with a Name attribute are called "templates"; concrete Defs reference templates via ParentName; the parent is chosen by the global loadOrder and its content is inherited (Inherit=False replaces wholesale, scalars override, li items append, same-named nodes merge recursively).
+        - A Def is an XML definition node of RimWorld game data (e.g. ThingDef, RecipeDef), identified by defName; a defName is unique only within its Def type — different types may share the same defName (e.g. BiomeDef and FeatureDef both named TemperateForest), and for such cross-type same-name defs get_def_data / get_def_patches require `type` to pin down the target. The game organizes Defs with XML inheritance (Verse.XmlInheritance): nodes with a Name attribute are called "templates"; concrete Defs reference templates via ParentName; the parent is chosen by the global loadOrder and its content is inherited (Inherit=False replaces wholesale, scalars override, li items append, same-named nodes merge recursively).
         - The same Def has two forms: the "valid Def" (post-inheritance merge, complete data) and the "raw definition/template" (pre-inheritance, unmerged, incomplete data). Different tools query each form: get_def_data / search_defs / list_defs_by_type / list_def_types / get_def_patches target valid Defs; get_def_template / search_def_templates target raw definitions/templates. If the Def data you retrieved is incomplete and equivalent to a template, you got the raw-definition form and should switch to the valid-Def tools.
         - get_def_patches returns patches that could affect the target Def.
 
