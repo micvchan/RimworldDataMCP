@@ -438,6 +438,8 @@ dotnet build RimworldDataServer.slnx -c Release
 
 可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedTemplateCount`（xpath 命中的模板标识符数，去重；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
 
+> **重要**：统一 Defs 文档由**继承前（原始）XML** 节点构成，与游戏补丁 xPath 语义一致。从模板继承的字段（如 `category` 继承自 `BuildingBase`）在原始 XML 中**不存在**，无法被匹配；应查询原始 XML 中真实存在的字段（如 `@ParentName`、`@Name`、`defName`、`label`、`description`、`statBases` 等），例如 `Defs/ThingDef[@ParentName=\"BuildingBase\" and contains(defName, \"Factory\")]`。需要按继承合并后的字段过滤时，请改用 `get_def_data` 查看合并 XML。
+
 匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30 > description 精确 25 > description 前缀 20 > description 包含 15。
 
 返回字段（`data` 内）：

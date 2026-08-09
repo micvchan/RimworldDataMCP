@@ -438,6 +438,8 @@ Searches **valid** Defs by defName, translated label, or description string (by 
 
 Optional `xpath=true`: treats `query` as an XPath 1.0 expression to retrieve Defs over the unified Defs document (game-style `SelectNodes`, case-sensitive, can hit single or multiple Defs, e.g. `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`, `query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`). With `xpath=true`, `regex`/`type`/`language` are ignored while `mod` still applies (post-filters sources of the xpath hit results); the response also includes `matchedTemplateCount` (number of distinct template identifiers hit by xpath, deduplicated; valid Defs are returned in results, and when only templates are hit `results` is empty, which can be used to confirm). xpath-mode results do not include `matchScore` (only plain-text/regex searches have it) and are sorted by defName.
 
+> **Important**: the unified Defs document is built from **raw (pre-inheritance) XML** nodes — the same semantics as the game's patch `xPath`. Fields inherited from templates (e.g. `category` inherited from `BuildingBase`) do **not** exist in the raw XML and cannot be matched. Query fields that actually exist in the raw XML — such as `@ParentName`, `@Name`, `defName`, `label`, `description`, `statBases` — e.g. `Defs/ThingDef[@ParentName=\"BuildingBase\" and contains(defName, \"Factory\")]`. To filter by post-inheritance fields, use `get_def_data` on the merged XML instead.
+
 Match scores: defName exact 100 > defName prefix 80 > defName contains 60 > label exact 50 > label prefix 40 > label contains 30 > description exact 25 > description prefix 20 > description contains 15.
 
 Returned fields (inside `data`):

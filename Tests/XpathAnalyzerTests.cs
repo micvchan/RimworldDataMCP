@@ -90,6 +90,36 @@ public class XpathAnalyzerTests
         Assert.Contains("A", r.DefNames);
     }
 
+    [Fact]
+    public void Match_CombinedPredicates_And_ElementValues()
+    {
+        var analyzer = Analyzer(
+            Def("VFEFactory_AutomatedAssembler", "<category>Building</category>"),
+            Def("VFEFactory_Conveyor", "<category>Building</category>"),
+            Def("MeleeWeapon_Knife", "<category>Item</category>"));
+        var r = analyzer.Match("""Defs/ThingDef[category="Building" and contains(defName, "Factory")]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(2, r.MatchedNodeCount);
+        Assert.Contains("VFEFactory_AutomatedAssembler", r.DefNames);
+        Assert.Contains("VFEFactory_Conveyor", r.DefNames);
+    }
+
+    [Fact]
+    public void Match_CombinedPredicates_Chained()
+    {
+        var analyzer = Analyzer(
+            Def("VFEFactory_AutomatedAssembler", "<category>Building</category>"),
+            Def("VFEFactory_Conveyor", "<category>Building</category>"),
+            Def("MeleeWeapon_Knife", "<category>Item</category>"));
+        var r = analyzer.Match("""Defs/ThingDef[category="Building"][contains(defName, "Factory")]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(2, r.MatchedNodeCount);
+        Assert.Contains("VFEFactory_AutomatedAssembler", r.DefNames);
+        Assert.Contains("VFEFactory_Conveyor", r.DefNames);
+    }
+
     // ------------------------------------------------------------------
     // 后代路径 / 文本节点命中 → 解析回所属 Def
     // ------------------------------------------------------------------
