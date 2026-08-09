@@ -1,31 +1,33 @@
 # RimworldDataServer
 
-RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
+> **English** | [中文](./README.zh-CN.md)
 
-1. **游戏与 mod 定位**：自动定位 Rimworld 主目录与 Steam 创意工坊目录，扫描本地 `Mods` 目录与创意工坊中的所有 mod（解析 `About/About.xml` 的包名、读取激活状态、识别重复包名），游戏本体内容包（原版 Core 与官方 DLC）与 mod 形式相同，统一纳入 `search_mods`/`list_mods`（`source=Game`）；并给出 mod 在指定游戏版本下实际会加载的程序集路径（原版内容包返回 Managed 目录特殊响应），供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
-2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
-3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
+RimworldDataServer is an MCP (Model Context Protocol) server for *RimWorld* that provides three categories of capabilities:
 
-典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_info` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
+1. **Game and mod discovery**: Automatically locates the RimWorld main directory and the Steam Workshop directory, scans all mods in the local `Mods` directory and the Workshop (parsing the package ID from `About/About.xml`, reading activation state, detecting duplicate package IDs). Game content packs (vanilla Core and official DLCs) have the same form as mods and are uniformly included in `search_mods`/`list_mods` (`source=Game`). It also returns the assembly paths a mod would actually load for a given game version (vanilla content packs return a special Managed-directory response), for use with `load_assembly` in [DecompilerServer](../DecompilerServer/README.md).
+2. **Def data database**: Covers all Defs (XML) from "game data + local mods + Workshop mods", processes XML inheritance following the game's `Verse.XmlInheritance` semantics, and evaluates patch relevance with the same XPath evaluation the game uses (without applying patches). After building, it is persisted as a single SQLite cache file (`defdb.db`) and supports incremental updates at the granularity of individual XML files. Search always uses an in-memory path (initialization-first; search frequency is low, so no SQLite/FTS index is built).
+3. **Localization data**: Covers the `Languages` directories of all loaded content packs — **DefInjected** (per-defName injected Def field translations) and **Keyed** (key-value translations) — replicating the game's `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` semantics, persisted and incrementally updated together with `defdb.db`.
+
+Typical workflow: `get_game_info` / `list_mods` / `search_mods` to locate targets → `get_mod_info` to get assembly paths → DecompilerServer `load_assembly` for decompilation analysis; after `initialize_def_database` builds the Def database, `get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` retrieve Def and translation data.
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 环境要求
+### Requirements
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（构建与运行）
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (to build and run)
 
-### 构建
+### Build
 
 ```bash
 cd RimworldDataServer
 dotnet build RimworldDataServer.slnx -c Release
 ```
 
-### 配置 MCP 客户端
+### Configure an MCP Client
 
-把 RimworldDataServer 加入 MCP 客户端配置（示例为 Claude Desktop `claude_desktop_config.json` / VS Code `.vscode/mcp.json` 等标准 JSON 配置）：
+Add RimworldDataServer to your MCP client configuration (examples are standard JSON configs such as Claude Desktop `claude_desktop_config.json` / VS Code `.vscode/mcp.json`):
 
 ```json
 {
@@ -37,7 +39,7 @@ dotnet build RimworldDataServer.slnx -c Release
 }
 ```
 
-如需显式指定目录（可选），追加参数：
+To explicitly specify directories (optional), append arguments:
 
 ```json
 {
@@ -53,575 +55,575 @@ dotnet build RimworldDataServer.slnx -c Release
 }
 ```
 
-### 启动参数
+### Startup Arguments
 
-| 参数 | 说明 |
+| Argument | Description |
 |---|---|
-| `--game-dir <path>` | 显式指定游戏目录，优先于自动定位 |
-| `--workshop-dir <path>` | 显式指定创意工坊目录，优先于自动定位 |
-| `--steam-root <path>` | 显式指定 Steam 根目录（用于库/创意工坊发现） |
-| `--user-data-dir <path>` | 显式指定 Rimworld 用户数据目录（激活配置 `Config/ModsConfig.xml` 与语言设置 `Config/Prefs.xml` 的读取来源；默认按平台自动定位） |
-| `--def-db-cache-dir <path>` | 指定 Def 数据库缓存目录。默认与服务器同目录（程序集基目录），缓存文件为其中的 `defdb.db` |
+| `--game-dir <path>` | Explicitly set the game directory; takes precedence over auto-detection |
+| `--workshop-dir <path>` | Explicitly set the Workshop directory; takes precedence over auto-detection |
+| `--steam-root <path>` | Explicitly set the Steam root directory (used for library/Workshop discovery) |
+| `--user-data-dir <path>` | Explicitly set the RimWorld user data directory (source for the active-mod config `Config/ModsConfig.xml` and language setting `Config/Prefs.xml`; otherwise located per-platform automatically) |
+| `--def-db-cache-dir <path>` | Specify the Def database cache directory. Defaults to the same directory as the server (assembly base directory), with the cache file `defdb.db` inside it |
 
-所有参数均支持 `--param value` 与 `--param=value` 两种形式，并接受 camelCase 别名：`--gameDir`、`--workshopDir`、`--steamRoot`、`--userDataDir`、`--defDbCacheDir`。
+All arguments support both `--param value` and `--param=value` forms, and accept camelCase aliases: `--gameDir`, `--workshopDir`, `--steamRoot`, `--userDataDir`, `--defDbCacheDir`.
 
-只指定 `--game-dir` / `--workshop-dir` 中一个时，另一个目录仍走自动定位。显式路径无效会返回结构化错误，不会静默回退。
+If only one of `--game-dir` / `--workshop-dir` is specified, the other directory still uses auto-detection. An invalid explicit path returns a structured error; it never silently falls back.
 
-## 工具参考
+## Tool Reference
 
-> 所有工具响应均为 `{ status, data, durationMs }` 结构：`durationMs`（float）为该次工具调用消耗的毫秒数（小数精度），成功（`status="ok"`）与错误（`status="error"`）响应均包含。
+> All tool responses use the `{ status, data, durationMs }` structure: `durationMs` (float) is the number of milliseconds (with sub-millisecond precision) consumed by the tool call, and is included in both success (`status="ok"`) and error (`status="error"`) responses.
 
-### 游戏与 mod 定位
+### Game and Mod Discovery
 
 #### `get_game_info`
 
-返回游戏目录、assemblyFile 与当前游戏版本（解析自游戏目录 `Version.txt`）等，可直接传给 DecompilerServer `load_assembly(gameDir, assemblyFile)`。同时返回 Rimworld 用户数据目录信息 `userData`（存档/配置/日志，以及激活 mod 列表所在 `Config/ModsConfig.xml`）。
+Returns the game directory, `assemblyFile`, and the current game version (parsed from the game directory's `Version.txt`), etc., which can be passed directly to DecompilerServer `load_assembly(gameDir, assemblyFile)`. Also returns the RimWorld user data directory info `userData` (saves/config/logs, and the `Config/ModsConfig.xml` containing the active mod list).
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `gameDir` | string | 游戏目录绝对路径 |
-| `assemblyFile` | string | 主程序集文件名（`Assembly-CSharp.dll`） |
-| `managedDir` | string | 托管程序集目录绝对路径 |
-| `workshopDir` | string | 创意工坊目录绝对路径 |
-| `detectionSource` | string | 探测来源（见下） |
-| `gameVersion` | object | 游戏版本信息（见下；解析失败时省略） |
-| `userData` | object | 用户数据目录信息（见下；无法定位时省略） |
+| `gameDir` | string | Absolute path of the game directory |
+| `assemblyFile` | string | Main assembly file name (`Assembly-CSharp.dll`) |
+| `managedDir` | string | Absolute path of the managed assemblies directory |
+| `workshopDir` | string | Absolute path of the Workshop directory |
+| `detectionSource` | string | Detection source (see below) |
+| `gameVersion` | object | Game version info (see below; omitted if parsing fails) |
+| `userData` | object | User data directory info (see below; omitted if it cannot be located) |
 
-`gameVersion` 字段：
+`gameVersion` fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `versionString` | string | 完整版本号（如 `1.6.4871`） |
-| `versionStringWithoutBuild` | string | 不含 build 的版本号（如 `1.6`） |
-| `major` | int | 主版本号 |
-| `minor` | int | 次版本号 |
-| `build` | int | build 号（缺失时省略） |
-| `sourceFile` | string | 版本来源文件绝对路径（`Version.txt`） |
+| `versionString` | string | Full version string (e.g. `1.6.4871`) |
+| `versionStringWithoutBuild` | string | Version string without build (e.g. `1.6`) |
+| `major` | int | Major version number |
+| `minor` | int | Minor version number |
+| `build` | int | Build number (omitted if absent) |
+| `sourceFile` | string | Absolute path of the version source file (`Version.txt`) |
 
-`userData` 字段：
+`userData` fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `userDataDir` | string | 用户数据目录（存档/配置/日志） |
-| `configDir` | string | 用户数据目录的 `Config` 子目录 |
-| `modsConfigPath` | string | 激活 mod 列表所在 `Config/ModsConfig.xml` |
-| `userDataExists` | boolean | 用户数据目录是否存在 |
-| `modsConfigExists` | boolean | `ModsConfig.xml` 是否存在 |
+| `userDataDir` | string | User data directory (saves/config/logs) |
+| `configDir` | string | The `Config` subdirectory of the user data directory |
+| `modsConfigPath` | string | The `Config/ModsConfig.xml` containing the active mod list |
+| `userDataExists` | boolean | Whether the user data directory exists |
+| `modsConfigExists` | boolean | Whether `ModsConfig.xml` exists |
 
-`detectionSource` 取值：`command-line-arg`、`steam-root-override`、`steam-registry`、`default-path`。
-`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build]`）；文件缺失或无法解析时整个 `gameVersion` 省略。
+`detectionSource` values: `command-line-arg`, `steam-root-override`, `steam-registry`, `default-path`.
+`gameVersion` comes from `Version.txt` (format `major.minor[.build]`); if the file is missing or cannot be parsed, the entire `gameVersion` is omitted.
 
-`userData` 按平台自动定位：Windows `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios`，macOS `~/Library/Application Support/unity.Ludeon Studios.RimWorld by Ludeon Studios`，Linux `~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios`。启动参数 `--user-data-dir` 可显式覆盖；当前平台不支持自动定位且未显式指定时整个 `userData` 省略（`get_game_info` 本身不报错）。
+`userData` is auto-located per-platform: Windows `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios`, macOS `~/Library/Application Support/unity.Ludeon Studios.RimWorld by Ludeon Studios`, Linux `~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios`. The `--user-data-dir` startup argument can override it explicitly; if auto-detection is unsupported on the current platform and it was not explicitly specified, the entire `userData` is omitted (`get_game_info` itself does not error).
 
 #### `list_mods`
 
-列出 mod 及游戏本体内容包（原版 Core 与官方 DLC，`source=Game`）。默认只显示**已激活**条目的包名（packageId）。
+Lists mods and game content packs (vanilla Core and official DLCs, `source=Game`). By default it only shows the package IDs of **active** entries.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `mods` | string[] | 包名（packageId）列表；`verbose=true` 时为 object[]，见下 |
-| `count` | int | 条目数量 |
-| `activeOnly` | boolean | 是否仅返回已激活条目 |
-| `activeModsKnown` | boolean | 激活状态是否已知（`ModsConfig.xml` 缺失时为 `false`） |
+| `mods` | string[] | List of package IDs; `object[]` when `verbose=true` (see below) |
+| `count` | int | Number of entries |
+| `activeOnly` | boolean | Whether only active entries are returned |
+| `activeModsKnown` | boolean | Whether activation state is known (`false` when `ModsConfig.xml` is missing) |
 
-`verbose=true` 时：`mods` 元素为 object，含 `packageId`、`name`、`directoryName`、`source`（`Local`/`Workshop`/`Game`）、`path`、`workshopId`（均 string）与 `isActive`（boolean）；额外返回 `duplicates`（object[]，重复包名：`key` string + `mods` object[]）、`modsConfigPath`（string）、`gameDir`（string）、`workshopDir`（string）。
+When `verbose=true`: each `mods` element is an object containing `packageId`, `name`, `directoryName`, `source` (`Local`/`Workshop`/`Game`), `path`, `workshopId` (all string) and `isActive` (boolean); additionally returns `duplicates` (object[], duplicate package IDs: `key` string + `mods` object[]), `modsConfigPath` (string), `gameDir` (string), `workshopDir` (string).
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `includeInactive` | `false` | 额外包含未激活的条目 |
-| `verbose` | `false` | 显示完整数据（name、directoryName、source、path、workshopId、isActive、duplicates、gameDir、workshopDir、modsConfigPath） |
+| `includeInactive` | `false` | Additionally include inactive entries |
+| `verbose` | `false` | Show full data (name, directoryName, source, path, workshopId, isActive, duplicates, gameDir, workshopDir, modsConfigPath) |
 
-> 若激活状态无法判断（`Config/ModsConfig.xml` 在用户数据目录与游戏目录均不存在），默认退化为列出全部条目，并标记 `activeModsKnown=false`。
+> If activation state cannot be determined (`Config/ModsConfig.xml` exists in neither the user data directory nor the game directory), it falls back to listing all entries and marks `activeModsKnown=false`.
 
-> 游戏本体内容包与 mod 形式相同统一列出：Core 包名为 `ludeon.rimworld`，DLC 为官方包名（如 `ludeon.rimworld.royalty`）；`source=Game`，`path` 指向 `<游戏目录>/Data/<目录名>`，激活状态按 `ModsConfig.xml` 判断（Core 通常始终激活，DLC 仅在启用时激活）。
+> Game content packs are listed uniformly with the same form as mods: Core's package ID is `ludeon.rimworld`, DLCs use official package IDs (e.g. `ludeon.rimworld.royalty`); `source=Game`, `path` points to `<game dir>/Data/<directory name>`, and activation state is determined by `ModsConfig.xml` (Core is usually always active, DLCs are active only when enabled).
 
 #### `search_mods`
 
-按名称（包名 / 目录名）或正则表达式搜索 mod 及游戏本体内容包（原版 Core 与官方 DLC，`source=Game`），按匹配程度排序，默认返回前 5 个。
+Searches mods and game content packs (vanilla Core and official DLCs, `source=Game`) by name (package ID / directory name) or regular expression, sorted by match quality, returning the top 5 by default.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `mods` | object[] | 匹配的条目列表（见下） |
-| `count` | int | 本页条数 |
-| `totalMatches` | int | 总匹配数 |
+| `mods` | object[] | List of matched entries (see below) |
+| `count` | int | Number of entries on this page |
+| `totalMatches` | int | Total number of matches |
 
-`mods` 元素字段：
+`mods` element fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `packageId` | string | 包名 |
-| `name` | string | 名称 |
-| `directoryName` | string | 目录名 |
-| `source` | string | 来源（`Local` / `Workshop` / `Game`） |
-| `path` | string | 条目目录绝对路径 |
-| `workshopId` | string | 创意工坊 ID（无则 null） |
-| `isActive` | boolean | 是否激活 |
-| `matchScore` | int | 匹配度（100 精确 / 80 前缀 / 60 包含） |
+| `packageId` | string | Package ID |
+| `name` | string | Name |
+| `directoryName` | string | Directory name |
+| `source` | string | Source (`Local` / `Workshop` / `Game`) |
+| `path` | string | Absolute path of the entry's directory |
+| `workshopId` | string | Workshop ID (null if none) |
+| `isActive` | boolean | Whether it is active |
+| `matchScore` | int | Match score (100 exact / 80 prefix / 60 contains) |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `query` | — | 搜索词（必填） |
-| `regex` | `false` | `true` 时把 `query` 当作正则表达式 |
-| `limit` | `5` | 返回条数上限（1–50） |
+| `query` | — | Search term (required) |
+| `regex` | `false` | When `true`, treat `query` as a regular expression |
+| `limit` | `5` | Maximum number of results (1–50) |
 
-匹配度：精确 = 100，前缀 = 80，包含 = 60。正则无效时返回错误 `invalid_regex`。
+Match scores: exact = 100, prefix = 80, contains = 60. An invalid regex returns the `invalid_regex` error.
 
-> 游戏本体内容包与 mod 形式相同纳入统一搜索（`source=Game`）：如搜索 `core`、`ludeon.rimworld`、`royalty` 可命中原版 Core 与官方 DLC，`path` 指向 `<游戏目录>/Data/<目录名>`。
+> Game content packs are included in the unified search with the same form as mods (`source=Game`): e.g. searching `core`, `ludeon.rimworld`, or `royalty` matches vanilla Core and official DLCs, with `path` pointing to `<game dir>/Data/<directory name>`.
 
 #### `get_mod_info`
 
-按 mod 的包名（packageId）或目录名解析 mod，返回该 mod 在指定游戏版本下**实际会加载**的程序集（`*.dll`）绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。默认按当前游戏版本（`Version.txt`）解析；`version` 可指定其他版本，`groupByVersion=true` 可按加载目录分组。
+Resolves a mod by its package ID or directory name and returns the absolute paths of the assemblies (`*.dll`) the mod would **actually load** for a given game version, which can be passed directly to `load_assembly(assemblyPath=...)`. By default it resolves against the current game version (`Version.txt`); `version` can specify another version, and `groupByVersion=true` groups by load directory.
 
-> **原版内容包特殊响应**：解析到游戏本体内容包（原版 Core / 官方 DLC，`source=Game`，如 `Core`、`ludeon.rimworld`）时，不再按 mod 加载目录解析，直接返回 `kind="game_content_pack"` 的特殊响应：含 `mod`（`source=Game`）、`gameVersion`、`note`（说明文案）、`managedDir`（游戏托管程序集目录，如 `<游戏目录>/RimWorldWin64_Data/Managed`）、`assemblyFile`（主程序集 `Assembly-CSharp.dll`）、`assemblies`（Managed 目录下全部 `*.dll` 绝对路径，排序）与 `count`；不返回 `resolvedVersion`/`groups`（内容包不通过 mod 加载目录加载程序集，游戏本体代码位于 `managedDir`）。
+> **Special response for vanilla content packs**: When resolving a game content pack (vanilla Core / official DLC, `source=Game`, e.g. `Core`, `ludeon.rimworld`), it does not resolve via mod load directories; instead it directly returns a special response with `kind="game_content_pack"`, containing: `mod` (`source=Game`), `gameVersion`, `note` (explanatory text), `managedDir` (the game's managed assemblies directory, e.g. `<game dir>/RimWorldWin64_Data/Managed`), `assemblyFile` (main assembly `Assembly-CSharp.dll`), `assemblies` (absolute paths of all `*.dll` in the Managed directory, sorted) and `count`; it does not return `resolvedVersion`/`groups` (content packs do not load assemblies through mod load directories; the game's own code lives in `managedDir`).
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `mod` | object | 命中的 mod 信息（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
-| `gameVersion` | object | 游戏版本信息（同 `get_game_info` 的 `gameVersion`） |
-| `resolvedVersion` | string | 实际解析的加载版本（如 `1.6`）；原版特殊响应省略 |
-| `assemblies` | string[] | 将加载的程序集（`*.dll`）绝对路径列表 |
-| `count` | int | 程序集数量 |
-| `groups` | object[] | `groupByVersion=true` 时返回（默认省略），见下 |
+| `mod` | object | Matched mod info (`packageId`/`name`/`directoryName`/`source`/`path`, all string) |
+| `gameVersion` | object | Game version info (same as `gameVersion` in `get_game_info`) |
+| `resolvedVersion` | string | The actually resolved load version (e.g. `1.6`); omitted in the vanilla special response |
+| `assemblies` | string[] | Absolute paths of the assemblies (`*.dll`) that would be loaded |
+| `count` | int | Number of assemblies |
+| `groups` | object[] | Returned when `groupByVersion=true` (omitted by default), see below |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `mod` | — | mod 的包名（packageId）或目录名（必填） |
-| `version` | `current` | 解析目标版本，如 `"1.6"`、`"1.5"`；省略或 `"current"` 时使用游戏当前版本（`Version.txt`） |
-| `groupByVersion` | `false` | `true` 时额外返回 `groups`：按加载目录分组（每组 `folder`、`path`、`assemblies`、`count`），顺序为优先级从高到低 |
+| `mod` | — | The mod's package ID or directory name (required) |
+| `version` | `current` | Target version to resolve, e.g. `"1.6"`, `"1.5"`; when omitted or `"current"`, uses the game's current version (`Version.txt`) |
+| `groupByVersion` | `false` | When `true`, additionally returns `groups`: grouped by load directory (each group has `folder`, `path`, `assemblies`, `count`), ordered from highest to lowest priority |
 
-`groups` 元素字段（`folder` 取值为版本目录名 / `Common` / `root`）：
+`groups` element fields (`folder` value is a version directory name / `Common` / `root`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `folder` | string | 加载目录名 |
-| `path` | string | 加载目录绝对路径 |
-| `assemblies` | string[] | 该目录下的程序集绝对路径 |
-| `count` | int | 该目录程序集数量 |
+| `folder` | string | Load directory name |
+| `path` | string | Absolute path of the load directory |
+| `assemblies` | string[] | Absolute paths of the assemblies in that directory |
+| `count` | int | Number of assemblies in that directory |
 
-**加载目录解析规则**（复刻游戏 `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`）：
+**Load directory resolution rules** (replicating the game's `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`):
 
-1. **loadFolders 配置**（`<mod根>/LoadFolders.xml`，部分旧 mod 在 `About/` 下）：命中版本组时只加载配置目录，不再自动补 Common/根目录。匹配顺序：精确版本键（如 `1.6.4871`，v 前缀忽略、组名小写）→ 最高且 ≤ 目标版本的已定义版本（按字符串降序）→ `default` 组。每条 `<li>` 支持 `IfModActive` / `IfModActiveAll` / `IfModNotActive` 激活条件（逗号分隔包名，匹配忽略 `@版本` 后缀），`/` 表示根目录；列表**反向**排序（最后的 `<li>` 优先级最高）。
-2. **版本目录**（无 loadFolders 配置时）：优先 `<mod根>/<major>.<minor>`（如 `1.6`）精确匹配；不存在时扫描所有 `major.minor` 形式的子目录，选**最高且 ≤ 目标版本**者；全部高于目标版本时取最小（游戏兜底行为）。
-3. `Common` 共享目录：存在则加载。
-4. 根目录：始终加载（优先级最低）。
-5. 程序集取自各加载目录的 `Assemblies` 子目录（递归），同名相对路径**高优先级目录优先**（与游戏一致）。
+1. **loadFolders config** (`<mod root>/LoadFolders.xml`; some old mods put it under `About/`): when a version group matches, only the configured directories are loaded, with no automatic fallback to Common/root. Match order: exact version key (e.g. `1.6.4871`, `v` prefix ignored, group names lowercased) → the highest defined version that is ≤ the target version (in descending string order) → the `default` group. Each `<li>` supports the activation conditions `IfModActive` / `IfModActiveAll` / `IfModNotActive` (comma-separated package IDs; matching ignores the `@version` suffix), and `/` means the root directory; the list is sorted **in reverse** (the last `<li>` has the highest priority).
+2. **Version directories** (when there is no loadFolders config): `<mod root>/<major>.<minor>` (e.g. `1.6`) is preferred for an exact match; if it does not exist, all `major.minor` subdirectories are scanned and the **highest one ≤ the target version** is chosen; if all are above the target version, the smallest is taken (the game's fallback behavior).
+3. `Common` shared directory: loaded if present.
+4. Root directory: always loaded (lowest priority).
+5. Assemblies are taken from each load directory's `Assemblies` subdirectory (recursively); for the same relative path, the **higher-priority directory wins** (consistent with the game).
 
-加载逻辑由独立组件 `ModContentResolver`（`Services/ModContentResolver.cs`）提供，输入任意根目录 + 目标版本即可复用。
+The loading logic is provided by the standalone component `ModContentResolver` (`Services/ModContentResolver.cs`); any root directory + target version can be passed in for reuse.
 
-错误码：
+Error codes:
 
-| 错误码 | 场景 |
+| Error code | Scenario |
 |---|---|
-| `mod_not_found` | 包名/目录名均无匹配（hints 给出相近候选） |
-| `ambiguous_mod` | 传入的包名存在重复，details 列出冲突 mod 并建议改用目录名 |
-| `invalid_version` | `version` 参数不是 `major.minor` 形式 |
-| `game_version_unknown` | 未传 `version` 且无法解析游戏当前版本（`Version.txt` 缺失/无效） |
-| `rimworld_not_found` | 无法定位游戏目录 |
+| `mod_not_found` | No match by package ID or directory name (hints give similar candidates) |
+| `ambiguous_mod` | The given package ID is duplicated; details list the conflicting mods and suggest using the directory name instead |
+| `invalid_version` | The `version` argument is not in `major.minor` form |
+| `game_version_unknown` | No `version` was passed and the game's current version cannot be parsed (`Version.txt` missing/invalid) |
+| `rimworld_not_found` | The game directory cannot be located |
 
-### Def 数据库
+### Def Database
 
 #### `initialize_def_database`
 
-按目标版本构建 Def 数据库并缓存到 SQLite，返回数据库状态。默认按游戏当前版本（`Version.txt` 的 `major.minor`，如 `1.6`）构建；重复调用直接返回缓存状态（`updateMode="cache-hit"`）。查询工具在未显式初始化时也会自动构建（懒加载）。
+Builds the Def database for the target version and caches it to SQLite, returning the database state. By default it builds for the game's current version (`major.minor` from `Version.txt`, e.g. `1.6`); repeated calls directly return the cached state (`updateMode="cache-hit"`). Query tools also build it automatically (lazy loading) if it was not explicitly initialized.
 
-返回字段（`data` 内，默认 `verbose=false`）：
+Returned fields (inside `data`, default `verbose=false`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `version` | string | 构建版本（如 `1.6`） |
+| `version` | string | Build version (e.g. `1.6`) |
 | `updateMode` | string | `cache-hit` / `incremental` / `full` |
-| `contentPackCounts` | object | 内容包数分项：`game`/`local`/`workshop`（int） |
-| `defCount` | int | Def 数量 |
-| `templateCount` | int | 模板数量 |
-| `patchOperationCount` | int | 补丁操作数量 |
-| `languageCount` | int | 语言数量 |
-| `databaseSizeBytes` | int | 缓存文件字节数 |
-| `changedFiles` / `addedFiles` / `removedFiles` | string[] | 增量更新时的文件变动列表（无变化时省略） |
+| `contentPackCounts` | object | Content pack counts breakdown: `game`/`local`/`workshop` (int) |
+| `defCount` | int | Number of Defs |
+| `templateCount` | int | Number of templates |
+| `patchOperationCount` | int | Number of patch operations |
+| `languageCount` | int | Number of languages |
+| `databaseSizeBytes` | int | Cache file size in bytes |
+| `changedFiles` / `addedFiles` / `removedFiles` | string[] | File change lists for incremental updates (omitted when there are no changes) |
 
-`verbose=true` 时额外返回：`patchFileCount`、`typeCount`、`keyedCount`、`defInjectedCount`、`buildDurationMs`（均 int）、`timings`（object：`discoverMs`/`parseMs`/`indexMs`/`cacheReadMs`/`cacheWriteMs`/`diffMs`，均 int）、`cachePath`（string）、`activeModsKnown`（boolean）。
+With `verbose=true` it additionally returns: `patchFileCount`, `typeCount`, `keyedCount`, `defInjectedCount`, `buildDurationMs` (all int), `timings` (object: `discoverMs`/`parseMs`/`indexMs`/`cacheReadMs`/`cacheWriteMs`/`diffMs`, all int), `cachePath` (string), `activeModsKnown` (boolean).
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `version` | `current` | 构建目标版本（如 `"1.6"`、`"1.5"`）；省略或 `"current"` 使用游戏当前版本 |
-| `includeInactive` | `false` | 是否额外包含未激活的 mod |
-| `forceRefresh` | `false` | `true` 时忽略缓存（内存与文件），重新扫描构建并重写缓存 |
-| `verbose` | `false` | `true` 时输出完整详情：额外的 `patchFileCount`、`typeCount`、`keyedCount`、`defInjectedCount`、`buildDurationMs`、各阶段 `timings`、`cachePath`、`activeModsKnown` |
+| `version` | `current` | Target version to build (e.g. `"1.6"`, `"1.5"`); when omitted or `"current"`, uses the game's current version |
+| `includeInactive` | `false` | Whether to additionally include inactive mods |
+| `forceRefresh` | `false` | When `true`, ignores the cache (memory and file), rescans, rebuilds, and rewrites the cache |
+| `verbose` | `false` | When `true`, outputs full details: additional `patchFileCount`, `typeCount`, `keyedCount`, `defInjectedCount`, `buildDurationMs`, per-phase `timings`, `cachePath`, `activeModsKnown` |
 
-错误码：`invalid_version`（`version` 不是 `major.minor` 形式）、`game_version_unknown`（默认版本且无法解析游戏当前版本）。
+Error codes: `invalid_version` (`version` is not in `major.minor` form), `game_version_unknown` (default version and the game's current version cannot be parsed).
 
 #### `get_def_data`
 
-按 `defName` 查询单个 Def 的**继承合并后**完整 XML（必填参数 `defName`）。
+Queries a single Def's **post-inheritance-merge** complete XML by `defName` (required argument `defName`).
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `defName` | string | Def 名称 |
-| `type` | string | Def 类型（如 `ThingDef`） |
-| `label` | string | 原始 label |
-| `isAbstract` | boolean | 是否抽象 |
-| `parentName` | string | 直接父模板 Name |
-| `parentChain` | string[] | 祖先链（最根祖先在前） |
-| `inheritanceDepth` | int | ParentName 跳数 |
-| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`、`brrainz.harmony (Local)`）；完整信息（name/directoryName/path 等）用 `get_mod_info` 查询 |
-| `filePath` | string | 文件绝对路径 |
-| `patchCount` | int | defName 精确命中的补丁操作数 |
-| `typeLevelPatchCount` | int | 类型级命中数 |
-| `definingSources` | object[] | 同一 defName 多于一个来源时列出（每项含 `mod`（`包名 (Source)`）、`filePath`、`loadOrder` int）；否则省略 |
-| `translationLanguage` | string | `injectTranslation=true` 时实际注入所用语言（缺翻译回退默认语言 English） |
-| `xml` | string | 继承合并后的完整 XML；`injectTranslation=true` 时为注入翻译后的结果 |
+| `defName` | string | Def name |
+| `type` | string | Def type (e.g. `ThingDef`) |
+| `label` | string | Raw label |
+| `isAbstract` | boolean | Whether it is abstract |
+| `parentName` | string | Direct parent template Name |
+| `parentChain` | string[] | Ancestor chain (root-most ancestor first) |
+| `inheritanceDepth` | int | Number of ParentName hops |
+| `mod` | string | Source mod, formatted as `packageId (Source)` (e.g. `ludeon.rimworld (Game)`, `brrainz.harmony (Local)`); use `get_mod_info` for full info (name/directoryName/path etc.) |
+| `filePath` | string | Absolute path of the file |
+| `patchCount` | int | Number of patch operations exactly matching the defName |
+| `typeLevelPatchCount` | int | Number of type-level matches |
+| `definingSources` | object[] | Listed when the same defName has more than one source (each item contains `mod` (`packageId (Source)`), `filePath`, `loadOrder` int); otherwise omitted |
+| `translationLanguage` | string | The language actually used for injection when `injectTranslation=true` (falls back to the default language English when a translation is missing) |
+| `xml` | string | Complete XML after inheritance merge; the post-injection result when `injectTranslation=true` |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `defName` | — | Def 名称（必填） |
-| `type` | `null` | 可选的 Def 类型（defName 模式消歧，与命中项类型不匹配时视为未找到） |
-| `version` | `current` | 目标版本 |
-| `injectTranslation` | `false` | `true` 时返回注入翻译后的 XML（DefInjected 标量字段覆盖，缺失元素补齐） |
-| `language` | `active` | 注入所用语言（friendlyNameEnglish）；省略或 `"active"` 使用激活语言 |
+| `defName` | — | Def name (required) |
+| `type` | `null` | Optional Def type (disambiguates defName patterns; treated as not found if it does not match the hit's type) |
+| `version` | `current` | Target version |
+| `injectTranslation` | `false` | When `true`, returns the XML with translations injected (DefInjected scalar fields overridden, missing elements filled in) |
+| `language` | `active` | Language used for injection (friendlyNameEnglish); when omitted or `"active"`, uses the active language |
 
-错误码：`def_not_found`（无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+Error codes: `def_not_found` (no match; hints point to `search_defs`), `invalid_version`, `game_version_unknown`.
 
-查询模板请用 [`get_def_template`](#get_def_template)；模板搜索用 [`search_def_templates`](#search_def_templates)。
+Use [`get_def_template`](#get_def_template) for templates; use [`search_def_templates`](#search_def_templates) for template search.
 
 #### `get_def_template`
 
-按模板 `Name` 或 Def 的 `defName` 查询**继承前（未继承）**的原始 XML（二选一，互斥必填）。继承前的具体 Def 与模板一样数据不完整（未合并父节点），故统一视为「模板」数据集。
+Queries the **pre-inheritance (uninherited)** raw XML by a template `Name` or a Def's `defName` (mutually exclusive, one required). Concrete Defs before inheritance are as incomplete as templates (parent nodes not merged), so they are uniformly treated as the "template" dataset.
 
-- `name` 模式：按模板 `Name` 查询（模板为带 `Name` 属性的节点；同名模板跨 mod 可重复，游戏允许）。
-- `defName` 模式：按 `defName` 查询，返回全部同名 Def 的继承前原始 XML（同一 defName 有多个来源时全部返回，按 loadOrder 升序）。
+- `name` mode: queries by template `Name` (templates are nodes with a `Name` attribute; same-named templates may repeat across mods, which the game allows).
+- `defName` mode: queries by `defName`, returning the pre-inheritance raw XML of all Defs with that name (when the same defName has multiple sources, all are returned, sorted by loadOrder ascending).
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `count` | int | 返回条数 |
-| `templates` | object[] | 匹配结果列表（见下） |
+| `count` | int | Number of returned entries |
+| `templates` | object[] | List of matched results (see below) |
 
-`templates` 元素字段：
+`templates` element fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `name` | string | 模板 Name（无则省略） |
-| `defName` | string | Def 名称（无则省略） |
-| `type` | string | 类型 |
-| `isAbstract` | boolean | 是否抽象 |
-| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
-| `filePath` | string | 文件绝对路径 |
-| `xml` | string | 继承前原始 XML |
+| `name` | string | Template Name (omitted if none) |
+| `defName` | string | Def name (omitted if none) |
+| `type` | string | Type |
+| `isAbstract` | boolean | Whether it is abstract |
+| `mod` | string | Source mod, formatted as `packageId (Source)` (e.g. `ludeon.rimworld (Game)`); use `get_mod_info` for full info |
+| `filePath` | string | Absolute path of the file |
+| `xml` | string | Raw XML before inheritance |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `name` | — | 模板 `Name`（与 `defName` 二选一） |
-| `defName` | — | Def 的 `defName`（与 `name` 二选一；返回继承前原始 XML） |
-| `type` | `null` | 可选的 Def 类型（与模板/Def 类型不匹配时视为未找到） |
-| `version` | `current` | 目标版本 |
+| `name` | — | Template `Name` (mutually exclusive with `defName`) |
+| `defName` | — | A Def's `defName` (mutually exclusive with `name`; returns raw XML before inheritance) |
+| `type` | `null` | Optional Def type (treated as not found if it does not match the template/Def type) |
+| `version` | `current` | Target version |
 
-错误码：`invalid_argument`（`name` 与 `defName` 均未传或同时传入）、`name_not_found`（name 模式无匹配，hints 指向 `search_def_templates`）、`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+Error codes: `invalid_argument` (neither or both of `name` and `defName` passed), `name_not_found` (no match in name mode; hints point to `search_def_templates`), `def_not_found` (no match in defName mode; hints point to `search_defs`), `invalid_version`, `game_version_unknown`.
 
 #### `search_def_templates`
 
-按 `defName`/模板 `Name`/`ParentName` 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则匹配 defName/Name/ParentName），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。**不匹配 label**：模板不一定有 label，且翻译注入发生在模板继承之后，故 label 与语言无意义。搜索为内存实现。
+Searches raw nodes (templates + pre-inheritance Defs) by `defName`/template `Name`/`ParentName` string (with `regex=true`, matches defName/Name/ParentName by regex), optionally filtered by `type` (Def type) and `mod` (package ID/directory name), sorted by match quality, returning the top 10 by default. **Does not match labels**: templates don't necessarily have a label, and translation injection happens after template inheritance, so labels and languages are meaningless here. Search is implemented in memory.
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedDefCount`（xpath 命中的有效 Def 标识符数，去重；命中 Def 的继承前原始节点同样在 results 返回）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按标识符（defName/Name）排序。
+Optional `xpath=true`: treats `query` as an XPath 1.0 expression to retrieve raw nodes over the unified Defs document (game-style `SelectNodes`, case-sensitive, can hit single or multiple nodes based on any XML element/predicate, e.g. `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`, `query="Defs/ThingDef[defName=\"Knife\"]"`, `query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`). Hits are resolved by defName/Name to all raw records with the same identifier (all sources). With `xpath=true`, `regex`/`type` are ignored while `mod` still applies (post-filters sources of the hit results); the response also includes `matchedDefCount` (number of distinct valid Def identifiers hit by xpath, deduplicated; the pre-inheritance raw nodes of hit Defs are also returned in results). xpath-mode results do not include `matchScore` (only plain-text/regex searches have it) and are sorted by identifier (defName/Name).
 
-匹配度：defName/Name/ParentName 精确 100 > 前缀 80 > 包含 60。
+Match scores: defName/Name/ParentName exact 100 > prefix 80 > contains 60.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `count` | int | 本页条数 |
-| `totalMatches` | int | 总匹配数 |
-| `matchedDefCount` | int | `xpath=true` 时命中的有效 Def 标识符数（去重，忽略大小写；文本/正则模式省略） |
-| `results` | object[] | 匹配结果列表（见下） |
+| `count` | int | Number of entries on this page |
+| `totalMatches` | int | Total number of matches |
+| `matchedDefCount` | int | Number of distinct valid Def identifiers hit when `xpath=true` (deduplicated, case-insensitive; omitted in text/regex modes) |
+| `results` | object[] | List of matched results (see below) |
 
-`results` 元素字段：
+`results` element fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `defName` | string | Def 名称（无则省略） |
-| `name` | string | 模板 Name（无则省略） |
-| `parentName` | string | 父模板 Name |
-| `type` | string | 类型 |
-| `label` | string | 原始 label |
-| `packageId` | string | 来源包名 |
-| `matchScore` | int | 匹配度（100 精确 / 80 前缀 / 60 包含；xpath 模式省略） |
+| `defName` | string | Def name (omitted if none) |
+| `name` | string | Template Name (omitted if none) |
+| `parentName` | string | Parent template Name |
+| `type` | string | Type |
+| `label` | string | Raw label |
+| `packageId` | string | Source package ID |
+| `matchScore` | int | Match score (100 exact / 80 prefix / 60 contains; omitted in xpath mode) |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `query` | — | 搜索词（必填）：`regex=true` 时为正则表达式；`xpath=true` 时为 XPath 1.0 表达式 |
-| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath=true` 时忽略） |
-| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索原始节点（true 时忽略 regex/type） |
-| `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
-| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
-| `limit` | `10` | 返回条数上限（0=全部，实际最大 50） |
-| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
-| `version` | `current` | 目标版本 |
+| `query` | — | Search term (required): a regular expression when `regex=true`; an XPath 1.0 expression when `xpath=true` |
+| `regex` | `false` | Whether to treat `query` as a regular expression (ignored when `xpath=true`) |
+| `xpath` | `false` | Whether to treat `query` as an XPath 1.0 expression to retrieve raw nodes (when true, regex/type are ignored) |
+| `type` | `null` | Def type filter (ignored when `xpath=true`) |
+| `mod` | `null` | Source filter (package ID or directory name; still applies when `xpath=true`, as a post-filter) |
+| `limit` | `10` | Maximum number of results (0=all, actually capped at 50) |
+| `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
+| `version` | `current` | Target version |
 
-错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
+Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `mod_not_found` (no match for `mod`), `invalid_version`, `game_version_unknown`.
 
 #### `get_def_patches`
 
-按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）：
+Returns the patch XML that could affect a Def by `defName`, top 5 by default. Relevance is determined with **the same XPath evaluation the game uses** (**without applying patches**): all raw Def/template nodes are merged into a unified `<Defs>` document (replicating `LoadedModManager.CombineIntoUnifiedXML`), and each patch `<xPath>` is evaluated with `SelectNodes` (replicating `PatchOperation.ApplyWorker`), supporting hits on **single or multiple Defs** (any XPath 1.0 such as `or`/`and`, `contains()`, numeric comparisons, case-sensitive):
 
-- defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
-- 类型级（无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`，始终返回。
+- defName-level (xpath contains a `defName="..."` predicate or conditionally hits a subset): exact hit, highest priority, `matchLevel="defName"`;
+- type-level (no defName predicate and hits all Defs of that type, e.g. `Defs/<type>`): hits all Defs of that type, `matchLevel="type"`, always returned.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `defName` | string | 查询的 Def 名称 |
-| `type` | string | Def 类型 |
-| `total` | int | 匹配补丁总数 |
-| `defNameLevelCount` | int | defName 级补丁数 |
-| `typeLevelCount` | int | 类型级补丁数 |
-| `patches` | object[] | 补丁列表（见下） |
+| `defName` | string | Queried Def name |
+| `type` | string | Def type |
+| `total` | int | Total number of matching patches |
+| `defNameLevelCount` | int | Number of defName-level patches |
+| `typeLevelCount` | int | Number of type-level patches |
+| `patches` | object[] | Patch list (see below) |
 
-`patches` 元素字段：
+`patches` element fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `operation` | string | 操作类名（如 `PatchOperationAdd`） |
-| `xpaths` | string[] | 该操作含有的全部 xPath（含 Sequence/Conditional 嵌套） |
+| `operation` | string | Operation class name (e.g. `PatchOperationAdd`) |
+| `xpaths` | string[] | All xPaths in that operation (including Sequence/Conditional nesting) |
 | `matchLevel` | string | `defName` / `type` |
-| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
-| `filePath` | string | 文件绝对路径 |
-| `xml` | string | 完整操作 XML |
+| `mod` | string | Source mod, formatted as `packageId (Source)` (e.g. `ludeon.rimworld (Game)`); use `get_mod_info` for full info |
+| `filePath` | string | Absolute path of the file |
+| `xml` | string | Complete operation XML |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `defName` | — | Def 名称（必填） |
-| `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
-| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
-| `version` | `current` | 目标版本 |
+| `defName` | — | Def name (required) |
+| `limit` | `5` | Maximum number of results (0=all, actually capped at 50) |
+| `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
+| `version` | `current` | Target version |
 
-错误码：`def_not_found`（数据库无该 defName）、`invalid_version`、`game_version_unknown`。
+Error codes: `def_not_found` (the database has no such defName), `invalid_version`, `game_version_unknown`.
 
 #### `search_defs`
 
-按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。
+Searches **valid** Defs by defName, translated label, or description string (by regex when `regex=true`), optionally filtered by `type` (Def type) and `mod` (package ID/directory name), sorted by match quality, returning the top 10 by default. label/description use translated text (specified by `language`, default the active language; falls back to the default language English, then to the raw value, when a translation is missing). Unified in-memory linear scan (search frequency is low; initialization first, no SQLite/FTS acceleration).
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedTemplateCount`（xpath 命中的模板标识符数，去重；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
+Optional `xpath=true`: treats `query` as an XPath 1.0 expression to retrieve Defs over the unified Defs document (game-style `SelectNodes`, case-sensitive, can hit single or multiple Defs, e.g. `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`, `query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`). With `xpath=true`, `regex`/`type`/`language` are ignored while `mod` still applies (post-filters sources of the xpath hit results); the response also includes `matchedTemplateCount` (number of distinct template identifiers hit by xpath, deduplicated; valid Defs are returned in results, and when only templates are hit `results` is empty, which can be used to confirm). xpath-mode results do not include `matchScore` (only plain-text/regex searches have it) and are sorted by defName.
 
-匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30 > description 精确 25 > description 前缀 20 > description 包含 15。
+Match scores: defName exact 100 > defName prefix 80 > defName contains 60 > label exact 50 > label prefix 40 > label contains 30 > description exact 25 > description prefix 20 > description contains 15.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `count` | int | 本页条数 |
-| `totalMatches` | int | 总匹配数 |
-| `matchedTemplateCount` | int | `xpath=true` 时命中的模板标识符数（去重，忽略大小写；文本/正则模式省略） |
-| `results` | object[] | 匹配结果列表（见下） |
+| `count` | int | Number of entries on this page |
+| `totalMatches` | int | Total number of matches |
+| `matchedTemplateCount` | int | Number of distinct template identifiers hit when `xpath=true` (deduplicated, case-insensitive; omitted in text/regex modes) |
+| `results` | object[] | List of matched results (see below) |
 
-`results` 元素字段：
+`results` element fields:
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `defName` | string | Def 名称 |
-| `type` | string | Def 类型 |
-| `label` | string | 翻译后 label |
-| `packageId` | string | 来源包名 |
-| `matchScore` | int | 匹配度（见上；xpath 模式省略） |
+| `defName` | string | Def name |
+| `type` | string | Def type |
+| `label` | string | Translated label |
+| `packageId` | string | Source package ID |
+| `matchScore` | int | Match score (see above; omitted in xpath mode) |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `query` | — | 搜索词（必填）：`regex=true` 时为正则表达式；`xpath=true` 时为 XPath 1.0 表达式 |
-| `regex` | `false` | 是否把 `query` 当作正则表达式（`xpath=true` 时忽略） |
-| `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索 Def（true 时忽略 regex/type/language） |
-| `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
-| `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
-| `limit` | `10` | 返回条数上限（0=全部，实际最大 50） |
-| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
-| `version` | `current` | 目标版本 |
-| `language` | `active` | 搜索所用语言（friendlyNameEnglish；`xpath=true` 时忽略） |
+| `query` | — | Search term (required): a regular expression when `regex=true`; an XPath 1.0 expression when `xpath=true` |
+| `regex` | `false` | Whether to treat `query` as a regular expression (ignored when `xpath=true`) |
+| `xpath` | `false` | Whether to treat `query` as an XPath 1.0 expression to retrieve Defs (when true, regex/type/language are ignored) |
+| `type` | `null` | Def type filter (ignored when `xpath=true`) |
+| `mod` | `null` | Source filter (package ID or directory name; still applies when `xpath=true`, as a post-filter) |
+| `limit` | `10` | Maximum number of results (0=all, actually capped at 50) |
+| `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
+| `version` | `current` | Target version |
+| `language` | `active` | Language used for search (friendlyNameEnglish; ignored when `xpath=true`) |
 
-错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
+Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `mod_not_found` (no match for `mod`), `invalid_version`, `game_version_unknown`.
 
 #### `list_defs_by_type`
 
-按 Def 类型（元素名，忽略大小写）列出全部有效 defName（忽略大小写排序），可加 `mod` 过滤来源，支持 `limit`（0=全部，默认 0）与 `offset` 分页。
+Lists all valid defNames by Def type (element name, case-insensitive), sorted case-insensitively, optionally filtered by source with `mod`, with `limit` (0=all, default 0) and `offset` pagination.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `count` | int | 本页条数 |
-| `total` | int | 匹配总数 |
-| `defNames` | string[] | defName 列表（忽略大小写排序） |
+| `count` | int | Number of entries on this page |
+| `total` | int | Total number of matches |
+| `defNames` | string[] | defName list (sorted case-insensitively) |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `type` | — | Def 类型（必填，忽略大小写） |
-| `mod` | `null` | 来源过滤（包名或目录名） |
-| `limit` | `0` | 返回条数上限（0=全部，最大 10000） |
-| `offset` | `0` | 跳过条数 |
-| `version` | `current` | 目标版本 |
+| `type` | — | Def type (required, case-insensitive) |
+| `mod` | `null` | Source filter (package ID or directory name) |
+| `limit` | `0` | Maximum number of results (0=all, max 10000) |
+| `offset` | `0` | Number of entries to skip |
+| `version` | `current` | Target version |
 
-错误码：`type_not_found`（数据库不存在该类型的任何 Def）、`mod_not_found`、`invalid_version`、`game_version_unknown`。
+Error codes: `type_not_found` (the database has no Defs of that type), `mod_not_found`, `invalid_version`, `game_version_unknown`.
 
-### 本地化数据
+### Localization Data
 
 #### `list_languages`
 
-列出目前所有可用语言（来自加载中的内容包，纳入范围与 Def 数据库一致）。返回全部已加载语言的友好名 friendlyNameEnglish（按 folderName 排序，同名去重）与当前激活语言（friendlyNameEnglish；读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，缺失/无效或未命中时回退默认语言 English）。
+Lists all currently available languages (from loaded content packs; scope matches the Def database). Returns the friendly names friendlyNameEnglish of all loaded languages (sorted by folderName, deduplicated by name) and the current active language (friendlyNameEnglish; read from `langFolderName` in the user data directory's `Config/Prefs.xml`, falling back to the default language English when missing/invalid or unmatched).
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `languages` | string[] | 全部已加载语言（friendlyNameEnglish，按 folderName 排序、同名去重） |
-| `count` | int | 语言数量 |
-| `activeLanguage` | string | 当前激活语言（friendlyNameEnglish） |
+| `languages` | string[] | All loaded languages (friendlyNameEnglish, sorted by folderName, deduplicated by name) |
+| `count` | int | Number of languages |
+| `activeLanguage` | string | Current active language (friendlyNameEnglish) |
 
-参数：`version`（可选，默认当前版本）。错误码：`invalid_version`、`game_version_unknown`。
+Arguments: `version` (optional, default the current version). Error codes: `invalid_version`, `game_version_unknown`.
 
 #### `find_translation`
 
-按字符串查询翻译所在文件：在指定语言（默认激活语言）中，按 `defInjected` 开关搜索 **Keyed 键值对翻译**（`defInjected=false`，默认）或 **DefInjected 注入翻译**（`defInjected=true`），支持正则（`regex=true`）。
+Queries the file containing a translation by string: in the specified language (default the active language), searches **Keyed key-value translations** (`defInjected=false`, default) or **DefInjected injected translations** (`defInjected=true`) according to the `defInjected` switch, with regex support (`regex=true`).
 
-- Keyed：匹配 `key`（精确 100 / 前缀 80 / 包含 60）或 `value`（包含 40）。
-- DefInjected：匹配 `defName`（精确 100 / 前缀 80 / 包含 60）、`field`（精确 50 / 前缀 40 / 包含 30）或 `value`（包含 25）。
-- `regex=true` 时把 `query` 作为正则表达式（忽略大小写）匹配，命中即得分：Keyed 的 key 50 / value 25；DefInjected 的 defName 50 / field 50 / value 25。
+- Keyed: matches `key` (exact 100 / prefix 80 / contains 60) or `value` (contains 40).
+- DefInjected: matches `defName` (exact 100 / prefix 80 / contains 60), `field` (exact 50 / prefix 40 / contains 30), or `value` (contains 25).
+- With `regex=true`, `query` is matched as a regular expression (case-insensitive); any hit scores: Keyed key 50 / value 25; DefInjected defName 50 / field 50 / value 25.
 
-按分数降序返回前 `limit` 条。
+Returns the top `limit` entries sorted by score descending.
 
-返回字段（`data` 内）：
+Returned fields (inside `data`):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `resolvedLanguage` | string | 实际使用的语言（friendlyNameEnglish） |
-| `kind` | string | 实际搜索类型（`keyed` / `defInjected`） |
-| `count` | int | 本页条数 |
-| `totalMatches` | int | 总匹配数 |
-| `matches` | object[] | 匹配条目（见下） |
+| `resolvedLanguage` | string | Language actually used (friendlyNameEnglish) |
+| `kind` | string | Search type actually used (`keyed` / `defInjected`) |
+| `count` | int | Number of entries on this page |
+| `totalMatches` | int | Total number of matches |
+| `matches` | object[] | Matched entries (see below) |
 
-`matches` 元素字段（`keyed` 含 `key`；`defInjected` 含 `defName`/`defType`/`field`，其余字段两种类型共有）：
+`matches` element fields (`keyed` entries contain `key`; `defInjected` entries contain `defName`/`defType`/`field`; the remaining fields are shared by both kinds):
 
-| 字段 | 类型 | 说明 |
+| Field | Type | Description |
 |---|---|---|
-| `kind` | string | 条目类型（`keyed` / `defInjected`） |
-| `key` | string | 翻译键（仅 `keyed`） |
-| `defName` | string | 注入目标 Def 名（仅 `defInjected`） |
-| `defType` | string | 注入目标 Def 类型，如 ThingDef（仅 `defInjected`） |
-| `field` | string | 注入字段名，如 label/description（仅 `defInjected`） |
-| `value` | string | 翻译值 |
-| `language` | string | 语言（friendlyNameEnglish） |
-| `isPlaceholder` | boolean | 是否为占位符 |
-| `line` | int | 所在文件行号 |
-| `filePath` | string | 文件绝对路径 |
-| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
-| `matchScore` | int | 匹配度（见上文评分规则） |
+| `kind` | string | Entry kind (`keyed` / `defInjected`) |
+| `key` | string | Translation key (only `keyed`) |
+| `defName` | string | Injected target Def name (only `defInjected`) |
+| `defType` | string | Injected target Def type, e.g. ThingDef (only `defInjected`) |
+| `field` | string | Injected field name, e.g. label/description (only `defInjected`) |
+| `value` | string | Translation value |
+| `language` | string | Language (friendlyNameEnglish) |
+| `isPlaceholder` | boolean | Whether it is a placeholder |
+| `line` | int | Line number in the file |
+| `filePath` | string | Absolute path of the file |
+| `mod` | string | Source mod, formatted as `packageId (Source)` (e.g. `ludeon.rimworld (Game)`); use `get_mod_info` for full info |
+| `matchScore` | int | Match score (see the scoring rules above) |
 
-参数：
+Arguments:
 
-| 参数 | 默认 | 说明 |
+| Argument | Default | Description |
 |---|---|---|
-| `query` | — | 搜索词（必填）：Keyed 匹配 key/value，DefInjected（`defInjected=true`）匹配 defName/field/value（大小写不敏感）；`regex=true` 时为正则表达式 |
-| `defInjected` | `false` | 是否搜索 DefInjected 注入翻译：`true` 匹配 defName/field/value；`false`（默认）搜索 Keyed 键值对翻译（key/value） |
-| `regex` | `false` | 是否将 `query` 作为正则表达式匹配 |
-| `language` | `active` | 目标语言（friendlyNameEnglish）；默认激活语言 |
-| `limit` | `5` | 返回条数上限（0=全部，最大 10000） |
-| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
-| `version` | `current` | 目标版本 |
+| `query` | — | Search term (required): Keyed matches key/value; DefInjected (with `defInjected=true`) matches defName/field/value (case-insensitive); a regular expression when `regex=true` |
+| `defInjected` | `false` | Whether to search DefInjected injected translations: `true` matches defName/field/value; `false` (default) searches Keyed key-value translations (key/value) |
+| `regex` | `false` | Whether to match `query` as a regular expression |
+| `language` | `active` | Target language (friendlyNameEnglish); default the active language |
+| `limit` | `5` | Maximum number of results (0=all, max 10000) |
+| `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
+| `version` | `current` | Target version |
 
-错误码：`invalid_regex`（正则无效）、`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
+Error codes: `invalid_regex` (invalid regex), `language_not_found` (invalid language), `invalid_version`, `game_version_unknown`.
 
-## 数据构建与语义
+## Data Building and Semantics
 
-### Def 数据库
+### Def Database
 
-- **构建范围**：游戏数据（`Data/Core` 与 DLC）+ 已激活的本地/创意工坊 mod（`includeInactive=true` 追加未激活 mod 到加载顺序队尾）的全部 `Defs` 与 `Patches` XML，以及各内容包 `Languages` 目录（DefInjected 与 Keyed）。
-- **缓存与增量更新**：持久化到 `defdb.db`。XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新（`updateMode="incremental"`，报告 `changedFiles`/`addedFiles`/`removedFiles`）；文件无变化直接加载缓存（`cache-hit`）；`forceRefresh=true` 才全量重建。
-- **搜索**：统一内存线性扫描（初始化优先：不建 SQLite/FTS 搜索索引，搜索频率低，不值得为写入付出索引开销）。
+- **Build scope**: All `Defs` and `Patches` XML from game data (`Data/Core` and DLCs) + active local/Workshop mods (with `includeInactive=true`, inactive mods are appended to the end of the load order), plus each content pack's `Languages` directory (DefInjected and Keyed).
+- **Caching and incremental updates**: Persisted to `defdb.db`. When XML files change (mtime/length or added/removed), only the affected files are re-parsed and partially updated (`updateMode="incremental"`, reporting `changedFiles`/`addedFiles`/`removedFiles`); if no files changed, the cache is loaded directly (`cache-hit`); a full rebuild only happens with `forceRefresh=true`.
+- **Search**: Unified in-memory linear scan (initialization-first: no SQLite/FTS search index is built because search frequency is low and the indexing cost for writes is not worth it).
 
-### XML 继承
+### XML Inheritance
 
-复刻游戏 `Verse.XmlInheritance`：全局按 ModsConfig 顺序分配的 `loadOrder` 选择父节点，`Inherit="False"` 整体替换、标量覆盖、`li` 追加、同名递归合并。
+Replicates the game's `Verse.XmlInheritance`: parent nodes are selected globally by the `loadOrder` assigned per ModsConfig order; `Inherit="False"` replaces wholesale, scalars override, `li` items append, and same-named nodes merge recursively.
 
-### 补丁相关性
+### Patch Relevance
 
-复刻 `LoadedModManager.CombineIntoUnifiedXML`：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档，对每个补丁 `<xPath>` 执行游戏同款 `SelectNodes` 求值判断是否命中（**不执行补丁**），支持任意 XPath 1.0 表达式与单/多 Def 命中。
+Replicates `LoadedModManager.CombineIntoUnifiedXML`: all raw Def/template nodes are merged into a unified `<Defs>` document, and each patch `<xPath>` is evaluated with the game's `SelectNodes` to determine whether it hits (**without applying patches**), supporting any XPath 1.0 expression and single/multiple Def hits.
 
-### 本地化
+### Localization
 
-- **语言发现**：按游戏优先顺序扫描（内容包加载顺序 × 加载目录优先级，同 mod 同语言目录名去重）。同一语言可对应多种目录名——目录名或其去括号名与既有语言的任一名称双向一致即并入，`list_languages` 按 friendlyNameEnglish 去重。
-- **合并覆盖**：Keyed/DefInjected 按遍历顺序合并，后加载 mod 覆盖（复刻 `SetOrAdd`）。
-- **对外标识**：语言统一使用 friendlyNameEnglish（`LanguageInfo.xml` 缺失时由 folderName 派生）；激活语言读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，翻译缺省回退默认语言 English 再回退原始值。
-- **翻译注入**：`get_def_data`（`injectTranslation=true`）与 `search_defs` 的 label/description 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用；`find_translation` 返回的 `filePath` 为该条翻译所在文件（Keyed 为键值对文件，DefInjected 为注入文件）。
+- **Language discovery**: Scanned in the game's priority order (content pack load order × load directory priority, deduplicating same-mod same-language directory names). One language can correspond to multiple directory names — a directory name (or its name with parentheses stripped) that matches any name of an existing language in either direction is merged in; `list_languages` deduplicates by friendlyNameEnglish.
+- **Merge and override**: Keyed/DefInjected are merged in traversal order; later-loaded mods override (replicating `SetOrAdd`).
+- **External identifiers**: Languages uniformly use friendlyNameEnglish (derived from folderName when `LanguageInfo.xml` is missing); the active language is read from `langFolderName` in the user data directory's `Config/Prefs.xml`, and missing translations fall back to the default language English, then to the raw value.
+- **Translation injection**: Both `get_def_data` (`injectTranslation=true`) and `search_defs` label/description translation search only support DefInjected scalar fields (label/description etc.); full-list and index injection are not applied; `filePath` returned by `find_translation` is the file containing that translation (the key-value file for Keyed, the injection file for DefInjected).
 
-## 开发
+## Development
 
 ```bash
 dotnet build RimworldDataServer.slnx -c Release
 dotnet test RimworldDataServer.slnx -c Release
 ```
 
-测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed/DefInjected 翻译搜索与正则、翻译注入）。
+Test coverage: directory detection (including explicit-argument priority), game version parsing (multiple `Version.txt` formats / missing), local-first deduplication, duplicate detection, package ID/directory name resolution, active-set reading, search sorting, ModContentResolver (loadFolders parsing / match order / activation condition filtering / automatic directory selection / fallback / priority deduplication / grouping / version override / error codes), Def database (XML inheritance merging, incremental updates, caching, XPath patch relevance, tool-layer JSON output), localization (language discovery and merging, active language resolution, Keyed/DefInjected translation search with regex, translation injection).
 
-## 冒烟测试
+## Smoke Tests
 
-`scripts/smoke_test.py` 是一个独立的 MCP stdio 客户端冒烟测试脚本（按行分隔的 JSON-RPC 2.0），整合两类测试：
+`scripts/smoke_test.py` is a standalone MCP stdio client smoke test script (line-delimited JSON-RPC 2.0) that integrates two kinds of tests:
 
-1. **离线增量冒烟**（不依赖游戏安装，仅保留「需要修改文件」的测试）：构造临时伪造 Rimworld 目录（`--user-data-dir` 指向不存在的目录，使伪造游戏目录的 `Config/ModsConfig.xml` 成为唯一激活配置来源），执行三类文件级增量冒烟：
-   - **数据变动**：修改 `ModA/Defs/Override.xml` 的 label；
-   - **增加数据**：新增 `ModA/Defs/NewWeapon.xml`（新 def `MeleeWeapon_Machete`）；
-   - **减少数据**：删除 `NewWeapon.xml`、再从 Core 的 `ThingDefs_Weapons.xml` 移除一个 def。
-   
-   每次修改后重启服务（复用同一缓存目录），验证 `initialize_def_database` 报告 `updateMode=incremental` 且 `changedFiles`/`addedFiles`/`removedFiles` 分类正确、`defCount` 正确变化，并验证各查询工具（`get_def_data` / `search_defs` 文本与 xpath / `list_defs_by_type`）确实反映增量结果。其余只读测试由真实环境冒烟覆盖，不在此重复。
-2. **真实环境冒烟 + 性能检测**（只读，不修改任何真实游戏/mod/配置文件）：启动服务器时不传 `--game-dir`/`--workshop-dir`，由服务器自动探测本机真实的 Rimworld 安装（Steam 注册表 / libraryfolders.vdf / 默认候选路径），先用 `get_game_info` 验证自动探测是否生效（`detectionSource` 应为自动探测来源），再以真实游戏数据（`Data/` + 本地 `Mods/` + 创意工坊 + 真实 `ModsConfig.xml` 激活顺序）验证全部工具返回合理结果，并检测初始化（`forceRefresh` vs `cache-hit`）、查询、搜索与 XPath 查询性能（含首次统一 Defs 文档构建 / 表达式缓存复用的耗时对比）。
+1. **Offline incremental smoke** (does not depend on a game install; keeps only the tests that "need to modify files"): constructs a temporary fake RimWorld directory (`--user-data-dir` points to a nonexistent directory so the fake game directory's `Config/ModsConfig.xml` becomes the only source of active config), and runs three kinds of file-level incremental smoke tests:
+   - **Data change**: modify the label in `ModA/Defs/Override.xml`;
+   - **Data addition**: add `ModA/Defs/NewWeapon.xml` (new def `MeleeWeapon_Machete`);
+   - **Data removal**: delete `NewWeapon.xml`, then remove a def from Core's `ThingDefs_Weapons.xml`.
 
-### 运行
+   After each modification, restart the server (reusing the same cache directory) and verify that `initialize_def_database` reports `updateMode=incremental` with `changedFiles`/`addedFiles`/`removedFiles` correctly categorized, that `defCount` changes correctly, and that the query tools (`get_def_data` / `search_defs` text and xpath / `list_defs_by_type`) actually reflect the incremental results. The other read-only tests are covered by the real-environment smoke test and are not repeated here.
+2. **Real-environment smoke + performance checks** (read-only; does not modify any real game/mod/config files): start the server without `--game-dir`/`--workshop-dir` so it auto-detects the machine's real RimWorld install (Steam registry / libraryfolders.vdf / default candidate paths); first use `get_game_info` to verify auto-detection works (`detectionSource` should be an auto-detection source), then use real game data (`Data/` + local `Mods/` + Workshop + the real `ModsConfig.xml` active order) to verify all tools return reasonable results, and measure initialization (`forceRefresh` vs `cache-hit`), query, search, and XPath query performance (including the time comparison of first-time unified Defs document building / expression cache reuse).
+
+### Running
 
 ```bash
-python scripts/smoke_test.py                          # 离线增量冒烟 + 真实环境冒烟
-python scripts/smoke_test.py --offline-only           # 仅离线增量冒烟（不依赖游戏安装）
-python scripts/smoke_test.py --real-only              # 仅真实环境冒烟
-python scripts/smoke_test.py --build                  # 先 dotnet build -c Release
+python scripts/smoke_test.py                          # Offline incremental + real-environment smoke
+python scripts/smoke_test.py --offline-only           # Offline incremental smoke only (no game install required)
+python scripts/smoke_test.py --real-only              # Real-environment smoke only
+python scripts/smoke_test.py --build                  # dotnet build -c Release first
 ```
 
-### 参数
+### Arguments
 
-| 参数 | 说明 |
+| Argument | Description |
 |---|---|
-| `--exe <path>` | 指定 RimworldDataServer.exe（默认取 Release 构建产物） |
-| `--build` | 先执行 `dotnet build RimworldDataServer.slnx -c Release` |
-| `--offline-only` | 仅执行离线增量冒烟 |
-| `--real-only` | 仅执行真实环境冒烟 |
-| `--cache-dir <path>` | 真实环境 SQLite 缓存目录（默认 scripts 下临时目录） |
-| `--keep-cache` | 真实环境结束时保留缓存目录（复跑可观察 cache-hit） |
-| `--test-inactive` | 真实环境额外测含未激活内容（`includeInactive=true` 全量构建 + 激活/未激活性能拆分对比 + 查询隔离；本机含大量订阅未启用 mod 时耗时可达数十秒，默认关闭） |
-| `--tmp-dir <path>` | 临时目录父目录（离线伪造目录 / 真实环境缓存默认置于 scripts 目录） |
-| `--keep` | 离线冒烟失败时保留临时伪造目录 |
+| `--exe <path>` | Specify RimworldDataServer.exe (defaults to the Release build output) |
+| `--build` | Run `dotnet build RimworldDataServer.slnx -c Release` first |
+| `--offline-only` | Run only the offline incremental smoke |
+| `--real-only` | Run only the real-environment smoke |
+| `--cache-dir <path>` | Real-environment SQLite cache directory (default: a temp directory under scripts) |
+| `--keep-cache` | Keep the cache directory after the real-environment run (re-running can observe cache-hit) |
+| `--test-inactive` | In the real environment, additionally test with inactive content (`includeInactive=true` full build + active/inactive performance split comparison + query isolation; can take tens of seconds on machines with many subscribed-but-disabled mods, off by default) |
+| `--tmp-dir <path>` | Parent directory for temp directories (offline fake directory / real-environment cache default to the scripts directory) |
+| `--keep` | Keep the temporary fake directory if the offline smoke fails |
 
-临时目录（离线伪造目录 / 真实环境缓存）默认创建在 `scripts` 目录下（可用 `--tmp-dir` 指定其他父目录）；终端输出同时写入 `scripts/smoke_test.log`（每次运行覆盖）。退出码：全部通过为 `0`，否则为 `1`。
+Temp directories (offline fake directory / real-environment cache) are created under the `scripts` directory by default (use `--tmp-dir` to specify another parent); terminal output is also written to `scripts/smoke_test.log` (overwritten on each run). Exit code: `0` if all pass, `1` otherwise.
