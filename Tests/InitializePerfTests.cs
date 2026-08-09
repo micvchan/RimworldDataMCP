@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Xml.XPath;
 using RimworldDataServer.Services;
 using Xunit.Abstractions;
 
@@ -75,6 +77,187 @@ public class InitializePerfTests
     public async Task ExcludeInactive_IncrementalBuild_CompletesWithin15Seconds()
     {
         await RunIncrementalBuild(includeInactive: false, timeout: TimeSpan.FromSeconds(15));
+    }
+
+    /// <summary>
+    /// recompute 扩展性验证（仅 includeInactive=true 全量，patch 数/唯一 xpath 数最大）：
+    /// 构建一次后，用同一 XpathAnalyzer 对互不相交的 xpath 子集按不同线程数（1/2/4/8/16/32）
+    /// 求值，测并行扩展比（各组互不重复 → 不受 match cache 干扰；打乱均匀分摊复杂/简单 xpath）。
+    /// 同时报告统一文档构造耗时与 12k xpath 的编译耗时，区分「并行扩展不足」与「单查询本身慢」。
+    /// 默认不运行：与其它 includeInactive=true 用例一致，须设置 RIMWORLD_PERF_TESTS=1 且
+    /// RIMWORLD_PERF_TESTS_INCLUDE_INACTIVE=1 才会执行（否则打印跳过）。
+    /// </summary>
+    [Fact]
+    public async Task RecomputeScaling_SingleVsParallel()
+    {
+        if (SkipIncludeInactive(out var reason))
+        {
+            _output.WriteLine(reason);
+            return;
+        }
+        var real = LocateRealInstall();
+        if (real == null) return;
+
+        using var temp = new TempFolder();
+        var locator = new RimworldLocator(new RimworldLocatorOptions());
+        var service = CreateService(locator, temp);
+        var state = await RunInitialize(service, includeInactive: true, forceRefresh: true,
+            TimeSpan.FromSeconds(120), "扩展性测试铺垫构建");
+        var db = service.GetDatabase(state.Version, includeInactive: true);
+
+        // 复刻 BuildDefDatabase 的 ToAnalyzerNodes：全部 Def + Name-only 模板。
+        var nodes = new List<XpathDefNode>(db.Defs.Count + db.Templates.Count);
+        foreach (var def in db.Defs)
+            nodes.Add(new XpathDefNode
+            {
+                DefName = def.DefName,
+                Name = def.Name,
+                Type = def.Type,
+                RawXml = def.RawXml,
+                LoadOrder = def.Pack.LoadOrder,
+                File = def.File,
+                Seq = def.Seq
+            });
+        foreach (var t in db.Templates)
+        {
+            if (t.DefName != null) continue;
+            nodes.Add(new XpathDefNode
+            {
+                DefName = null,
+                Name = t.Name,
+                Type = t.Type,
+                RawXml = t.RawXml,
+                LoadOrder = t.Pack.LoadOrder,
+                File = t.File,
+                Seq = t.Seq
+            });
+        }
+
+        var buildSw = Stopwatch.StartNew();
+        var analyzer = new XpathAnalyzer(nodes);
+        buildSw.Stop();
+        _output.WriteLine($"[scale] 统一文档构造: {buildSw.ElapsedMilliseconds}ms nodes={nodes.Count}");
+
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in db.Patches)
+            foreach (var x in p.XPaths) unique.Add(x);
+        var all = unique.ToArray();
+        _output.WriteLine($"[scale] 唯一 xpath 数={all.Length} patches={db.Patches.Count}");
+
+        // XPathExpression.Compile 耗时（单查询成本中「编译」分量的上限估计）。
+        // 无效 xpath（如 mod 里 "{DEF}/..." 占位符）与生产 Match 一致跳过。
+        var compileSw = Stopwatch.StartNew();
+        foreach (var x in all)
+        {
+            try { XPathExpression.Compile(x); }
+            catch (XPathException) { }
+        }
+        compileSw.Stop();
+        _output.WriteLine($"[scale] 编译 {all.Length} 个 xpath: {compileSw.ElapsedMilliseconds}ms（{compileSw.Elapsed.TotalMilliseconds / all.Length:F3}ms/xpath）");
+
+        // xpath 形态分布：精确复刻 XpathAnalyzer 快速路径的覆盖判定
+        // （defName 谓词[可带额外条件，无 or/not/病态轴] + @Name 谓词，谓词后空或 /子路径），
+        // 统计真正走引擎的 xpath 数量。
+        var defNamePred = new Regex("@?defName\\s*=\\s*[\"'][^\"']+[\"']",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        var fastPredPath = new Regex(@"^/?Defs/[^/\[\]]+\[[^\]]+\]",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        var fastNamePath = new Regex(@"^/?Defs/[^/\[\]]+\[\s*@Name\s*=\s*[""'][^""']+[""']\s*\]",
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+        static bool RestEligible(string x, int len)
+        {
+            var rest = x[len..];
+            return rest.Length == 0 || (rest[0] == '/' && rest.Length > 1 && rest[1] != '/');
+        }
+        var fastEligible = new List<string>();
+        var engineOnly = new List<string>();
+        foreach (var x in all)
+        {
+            bool eligible = false;
+            var m = fastPredPath.Match(x);
+            if (m.Success && RestEligible(x, m.Length))
+            {
+                var pred = x[(x.IndexOf('[') + 1)..m.Length];
+                var dm = defNamePred.Match(pred);
+                eligible = dm.Success
+                           && pred.IndexOf(" or ", StringComparison.OrdinalIgnoreCase) < 0
+                           && pred.IndexOf(" not ", StringComparison.OrdinalIgnoreCase) < 0
+                           && defNamePred.Matches(pred).Count == 1
+                           && !pred.Contains("position(", StringComparison.OrdinalIgnoreCase)
+                           && !pred.Contains("last()", StringComparison.OrdinalIgnoreCase)
+                           && !pred.Contains("preceding", StringComparison.OrdinalIgnoreCase)
+                           && !pred.Contains("following", StringComparison.OrdinalIgnoreCase)
+                           && !pred.Contains("//", StringComparison.Ordinal);
+            }
+            if (!eligible)
+            {
+                var nm = fastNamePath.Match(x);
+                eligible = nm.Success && RestEligible(x, nm.Length);
+            }
+            if (eligible) fastEligible.Add(x); else engineOnly.Add(x);
+        }
+        _output.WriteLine($"[scale] 快速路径可覆盖={fastEligible.Count} 需引擎={engineOnly.Count}（共 {all.Length}）");
+        if (engineOnly.Count > 0)
+            _output.WriteLine($"[scale] 引擎 xpath 样例: {string.Join(" | ", engineOnly.Take(8))}");
+
+        // 分类串行耗时（互不相交子集，同一 analyzer 无缓存干扰）：定位剩余 recompute 时间去向。
+        var fastSample = fastEligible.Take(2000).ToArray();
+        var swFast = Stopwatch.StartNew();
+        foreach (var x in fastSample) analyzer.Match(x);
+        swFast.Stop();
+        _output.WriteLine($"[scale] 快速路径串行: {fastSample.Length} xpath = {swFast.ElapsedMilliseconds}ms " +
+                          $"（{swFast.Elapsed.TotalMilliseconds / fastSample.Length:F4}ms/xpath）");
+
+        // 全量 recompute 串行模拟（复刻 RecomputePatchMatches 的 ApplyPatchMatches 逻辑，全新 analyzer
+        // 避免缓存）→ 与「引擎 xpath 分量 + 快速路径分量」对比，定位 UnionWith/type 判定等附加开销。
+        var simAnalyzer = new XpathAnalyzer(nodes);
+        var swSim = Stopwatch.StartNew();
+        foreach (var patch in db.Patches)
+        {
+            patch.MatchedDefNames.Clear();
+            patch.MatchedTypes.Clear();
+            foreach (var xp in patch.XPaths)
+            {
+                var r = simAnalyzer.Match(xp);
+                if (!r.IsValid || r.MatchedNodeCount == 0) continue;
+                var typeLevel = !r.HasDefNamePredicate && r.Types.Count > 0
+                                && r.Types.All(t => simAnalyzer.DefNamesByType.TryGetValue(t, out var all)
+                                                    && all.Count > 0 && all.IsSubsetOf(r.DefNames));
+                if (!typeLevel) patch.MatchedDefNames.UnionWith(r.DefNames);
+                patch.MatchedTypes.UnionWith(r.Types);
+            }
+        }
+        swSim.Stop();
+        _output.WriteLine($"[scale] 全量 recompute 串行模拟: {swSim.ElapsedMilliseconds}ms " +
+                          $"（约 {swSim.Elapsed.TotalMilliseconds / all.Length:F3}ms/唯一xpath，含 UnionWith/type 判定）");
+
+        // 打乱 → 每线程档位取互不相交的 500 条子集（同一 analyzer 上各组无 cache 命中）。
+        var shuffled = all.OrderBy(_ => Random.Shared.Next()).ToArray();
+        const int groupSize = 500;
+        var threadLevels = new[] { 1, 2, 4, 8, 16, 32 };
+        long serialMs = 0;
+        for (int i = 0; i < threadLevels.Length; i++)
+        {
+            var slice = shuffled.Skip(i * groupSize).Take(groupSize).ToArray();
+            if (slice.Length == 0) break;
+            var threads = threadLevels[i];
+            var sw = Stopwatch.StartNew();
+            if (threads == 1)
+            {
+                foreach (var x in slice) analyzer.Match(x);
+            }
+            else
+            {
+                Parallel.ForEach(slice, new ParallelOptions { MaxDegreeOfParallelism = threads }, x => analyzer.Match(x));
+            }
+            sw.Stop();
+            if (threads == 1) serialMs = sw.ElapsedMilliseconds;
+            var ratio = threads == 1 ? 1.0 : (double)serialMs / Math.Max(1, sw.ElapsedMilliseconds);
+            _output.WriteLine($"[scale] threads={threads,2}: {slice.Length} xpath 用时 {sw.ElapsedMilliseconds}ms " +
+                              $"（{sw.Elapsed.TotalMilliseconds / slice.Length:F2}ms/xpath，对串行加速比 {ratio:F2}x）");
+        }
+
+        _output.WriteLine($"[scale] 参考：本次全量 index 阶段（recompute + 纯索引）={state.Timings.IndexMs}ms，实际 recompute 见上方 [perf] recompute done 行");
     }
 
     private record TestEnv(TempFolder Temp, DefCatalogService Service, string GameDir);
