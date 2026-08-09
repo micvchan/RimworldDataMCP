@@ -104,10 +104,10 @@ public class DefToolsTests : IDisposable
     {
         // verbose=true 输出完整详情（patchFileCount/typeCount/buildDurationMs/activeModsKnown/cachePath 仅 verbose 返回）。
         var json = InitializeDefDatabaseTool.InitializeDefDatabase(verbose: true);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal("1.5", data.GetProperty("version").GetString());
         Assert.Equal("full", data.GetProperty("updateMode").GetString());
 
@@ -128,16 +128,16 @@ public class DefToolsTests : IDisposable
         Assert.False(data.TryGetProperty("changedFiles", out _));
 
         // 再次调用：指纹一致 → cache-hit，无变化文件列表；默认输出仅含 LLM 摘要（无 verbose 字段）。
-        var second = JsonDocument.Parse(InitializeDefDatabaseTool.InitializeDefDatabase());
-        Assert.Equal("cache-hit", second.RootElement.GetProperty("data").GetProperty("updateMode").GetString());
-        Assert.Equal(5, second.RootElement.GetProperty("data").GetProperty("defCount").GetInt32());
-        Assert.False(second.RootElement.GetProperty("data").TryGetProperty("cachePath", out _),
+        var second = ToolDoc.Parse(InitializeDefDatabaseTool.InitializeDefDatabase());
+        Assert.Equal("cache-hit", second.RootElement.GetProperty("updateMode").GetString());
+        Assert.Equal(5, second.RootElement.GetProperty("defCount").GetInt32());
+        Assert.False(second.RootElement.TryGetProperty("cachePath", out _),
             "默认输出不应含 verbose 字段 cachePath");
         second.Dispose();
 
         // forceRefresh=true → 全量重建。
-        var forced = JsonDocument.Parse(InitializeDefDatabaseTool.InitializeDefDatabase(forceRefresh: true));
-        Assert.Equal("full", forced.RootElement.GetProperty("data").GetProperty("updateMode").GetString());
+        var forced = ToolDoc.Parse(InitializeDefDatabaseTool.InitializeDefDatabase(forceRefresh: true));
+        Assert.Equal("full", forced.RootElement.GetProperty("updateMode").GetString());
         forced.Dispose();
     }
 
@@ -149,10 +149,10 @@ public class DefToolsTests : IDisposable
     public void GetDefData_DefNameMode_InheritedXmlAndFullMetadata()
     {
         var json = GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
 
         Assert.Equal("MeleeWeapon_Knife", data.GetProperty("defName").GetString());
         Assert.Equal("ThingDef", data.GetProperty("type").GetString());
@@ -197,10 +197,10 @@ public class DefToolsTests : IDisposable
     {
         // MeleeWeapon_Sword 仅 Core 定义 → 不输出 definingSources。
         var json = GetDefDataTool.GetDefData(defName: "MeleeWeapon_Sword");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal("MeleeWeapon_Sword", data.GetProperty("defName").GetString());
         Assert.Equal("sword", data.GetProperty("label").GetString());
         Assert.Equal("ludeon.rimworld (Game)", data.GetProperty("mod").GetString());
@@ -219,10 +219,10 @@ public class DefToolsTests : IDisposable
     public void GetDefTemplate_ReturnsRawTemplateXml()
     {
         var json = GetDefTemplateTool.GetDefTemplate(name: "BaseMeleeWeapon");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal(1, data.GetProperty("count").GetInt32());
 
         var t = data.GetProperty("templates")[0];
@@ -248,10 +248,10 @@ public class DefToolsTests : IDisposable
     {
         // defName 模式：MeleeWeapon_Knife 有 Core 与 ModA 两个来源 → count=2（loadOrder 升序：Core 在前）。
         var json = GetDefTemplateTool.GetDefTemplate(defName: "MeleeWeapon_Knife");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal(2, data.GetProperty("count").GetInt32());
         Assert.Equal(2, data.GetProperty("templates").GetArrayLength());
 
@@ -281,19 +281,19 @@ public class DefToolsTests : IDisposable
     public void GetDefTemplate_DefNameMode_TypeFilter_And_Errors()
     {
         // defName 存在但类型过滤后为空 → def_not_found。
-        var typeMismatch = JsonDocument.Parse(GetDefTemplateTool.GetDefTemplate(defName: "MeleeWeapon_Knife", type: "RecipeDef"));
-        Assert.Equal("error", typeMismatch.RootElement.GetProperty("status").GetString());
-        Assert.Equal("def_not_found", typeMismatch.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var typeMismatch = ToolDoc.Parse(GetDefTemplateTool.GetDefTemplate(defName: "MeleeWeapon_Knife", type: "RecipeDef"));
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("def_not_found", typeMismatch.RootElement.GetProperty("code").GetString());
         typeMismatch.Dispose();
 
         // defName 不存在 → def_not_found。
-        var notFound = JsonDocument.Parse(GetDefTemplateTool.GetDefTemplate(defName: "NoSuchDef"));
-        Assert.Equal("def_not_found", notFound.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var notFound = ToolDoc.Parse(GetDefTemplateTool.GetDefTemplate(defName: "NoSuchDef"));
+        Assert.Equal("def_not_found", notFound.RootElement.GetProperty("code").GetString());
         notFound.Dispose();
 
         // 同时传 name 与 defName → invalid_argument。
-        var both = JsonDocument.Parse(GetDefTemplateTool.GetDefTemplate(name: "BaseMeleeWeapon", defName: "Knife"));
-        Assert.Equal("invalid_argument", both.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var both = ToolDoc.Parse(GetDefTemplateTool.GetDefTemplate(name: "BaseMeleeWeapon", defName: "Knife"));
+        Assert.Equal("invalid_argument", both.RootElement.GetProperty("code").GetString());
         both.Dispose();
     }
 
@@ -302,25 +302,25 @@ public class DefToolsTests : IDisposable
     {
         // 模板类型是 ThingDef，指定 RecipeDef → 过滤后为空 → name_not_found。
         var json = GetDefTemplateTool.GetDefTemplate(name: "BaseMeleeWeapon", type: "RecipeDef");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
         var root = doc.RootElement;
-        Assert.Equal("error", root.GetProperty("status").GetString());
-        Assert.Equal("name_not_found", root.GetProperty("error").GetProperty("code").GetString());
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("name_not_found", root.GetProperty("code").GetString());
     }
 
     [Fact]
     public void GetDefTemplate_Errors()
     {
         // name 为空 → invalid_argument。
-        var empty = JsonDocument.Parse(GetDefTemplateTool.GetDefTemplate());
-        Assert.Equal("error", empty.RootElement.GetProperty("status").GetString());
-        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var empty = ToolDoc.Parse(GetDefTemplateTool.GetDefTemplate());
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("code").GetString());
         empty.Dispose();
 
         // name 不存在 → name_not_found。
-        var notFound = JsonDocument.Parse(GetDefTemplateTool.GetDefTemplate(name: "NoSuchName"));
-        Assert.Equal("error", notFound.RootElement.GetProperty("status").GetString());
-        Assert.Equal("name_not_found", notFound.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var notFound = ToolDoc.Parse(GetDefTemplateTool.GetDefTemplate(name: "NoSuchName"));
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("name_not_found", notFound.RootElement.GetProperty("code").GetString());
         notFound.Dispose();
     }
 
@@ -332,19 +332,19 @@ public class DefToolsTests : IDisposable
     public void GetDefData_Errors_NotFoundAndEmptyDefName()
     {
         // defName 不存在 → def_not_found。
-        var notFound = JsonDocument.Parse(GetDefDataTool.GetDefData(defName: "NoSuchDef"));
-        Assert.Equal("error", notFound.RootElement.GetProperty("status").GetString());
-        Assert.Equal("def_not_found", notFound.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var notFound = ToolDoc.Parse(GetDefDataTool.GetDefData(defName: "NoSuchDef"));
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("def_not_found", notFound.RootElement.GetProperty("code").GetString());
         notFound.Dispose();
 
         // defName 存在但类型不匹配 → def_not_found。
-        var typeMismatch = JsonDocument.Parse(GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife", type: "RecipeDef"));
-        Assert.Equal("def_not_found", typeMismatch.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var typeMismatch = ToolDoc.Parse(GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife", type: "RecipeDef"));
+        Assert.Equal("def_not_found", typeMismatch.RootElement.GetProperty("code").GetString());
         typeMismatch.Dispose();
 
         // 不传 defName → invalid_argument（查询模板请用 get_def_template）。
-        var neither = JsonDocument.Parse(GetDefDataTool.GetDefData());
-        Assert.Equal("invalid_argument", neither.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var neither = ToolDoc.Parse(GetDefDataTool.GetDefData());
+        Assert.Equal("invalid_argument", neither.RootElement.GetProperty("code").GetString());
         neither.Dispose();
     }
 
@@ -357,10 +357,10 @@ public class DefToolsTests : IDisposable
     {
         // 类型级补丁始终包含（includeTypeLevel 参数已移除，固定为 true）。
         var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal("MeleeWeapon_Knife", data.GetProperty("defName").GetString());
         Assert.Equal("ThingDef", data.GetProperty("type").GetString());
         Assert.Equal(2, data.GetProperty("total").GetInt32());
@@ -388,19 +388,19 @@ public class DefToolsTests : IDisposable
     {
         // limit=1 截断返回列表但 total 保持完整。
         var json = GetDefPatchesTool.GetDefPatches("MeleeWeapon_Knife", limit: 1);
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Single(data.GetProperty("patches").EnumerateArray());
         Assert.Equal(2, data.GetProperty("total").GetInt32());
 
         // 空 defName → invalid_argument。
-        var empty = JsonDocument.Parse(GetDefPatchesTool.GetDefPatches(""));
-        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var empty = ToolDoc.Parse(GetDefPatchesTool.GetDefPatches(""));
+        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("code").GetString());
         empty.Dispose();
 
         // 不存在的 defName → def_not_found。
-        var missing = JsonDocument.Parse(GetDefPatchesTool.GetDefPatches("NoSuchDef"));
-        Assert.Equal("def_not_found", missing.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var missing = ToolDoc.Parse(GetDefPatchesTool.GetDefPatches("NoSuchDef"));
+        Assert.Equal("def_not_found", missing.RootElement.GetProperty("code").GetString());
         missing.Dispose();
     }
 
@@ -412,10 +412,10 @@ public class DefToolsTests : IDisposable
     public void SearchDefs_ScoringOrder_And_Counts()
     {
         var json = SearchDefsTool.SearchDefs("knife");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         // 输出不回显输入参数（query/regex/type/mod 等），只含结果字段。
         Assert.Equal(4, data.GetProperty("count").GetInt32());
         Assert.Equal(4, data.GetProperty("totalMatches").GetInt32());
@@ -439,48 +439,48 @@ public class DefToolsTests : IDisposable
     public void SearchDefs_TypeModFilters_InvalidRegex_LimitClamp()
     {
         // type 过滤（忽略大小写）。
-        var byType = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", type: "recipeDef"));
-        var data1 = byType.RootElement.GetProperty("data");
+        var byType = ToolDoc.Parse(SearchDefsTool.SearchDefs("knife", type: "recipeDef"));
+        var data1 = byType.RootElement;
         Assert.Equal(1, data1.GetProperty("count").GetInt32());
         Assert.Equal("Recipe_Knife", data1.GetProperty("results")[0].GetProperty("defName").GetString());
         byType.Dispose();
 
         // mod 过滤：仅有效来源为 Core 的 def（ModA 覆盖的 MeleeWeapon_Knife 被排除）。
-        var byMod = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", mod: "ludeon.rimworld"));
-        var data2 = byMod.RootElement.GetProperty("data");
+        var byMod = ToolDoc.Parse(SearchDefsTool.SearchDefs("knife", mod: "ludeon.rimworld"));
+        var data2 = byMod.RootElement;
         Assert.Equal(3, data2.GetProperty("count").GetInt32());
         Assert.DoesNotContain(data2.GetProperty("results").EnumerateArray(),
             e => e.GetProperty("defName").GetString() == "MeleeWeapon_Knife");
         byMod.Dispose();
 
         // 无效 mod → mod_not_found。
-        var badMod = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", mod: "NoSuchPack"));
-        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badMod = ToolDoc.Parse(SearchDefsTool.SearchDefs("knife", mod: "NoSuchPack"));
+        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("code").GetString());
         badMod.Dispose();
 
         // 无效正则 → invalid_regex。
-        var badRegex = JsonDocument.Parse(SearchDefsTool.SearchDefs("[", regex: true));
-        Assert.Equal("invalid_regex", badRegex.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badRegex = ToolDoc.Parse(SearchDefsTool.SearchDefs("[", regex: true));
+        Assert.Equal("invalid_regex", badRegex.RootElement.GetProperty("code").GetString());
         badRegex.Dispose();
 
         // 正则模式正常工作：^Melee 命中 MeleeWeapon_Knife 与 MeleeWeapon_Sword（同分按 defName 字典序）。
-        var regex = JsonDocument.Parse(SearchDefsTool.SearchDefs("^Melee", regex: true));
-        Assert.Equal(2, regex.RootElement.GetProperty("data").GetProperty("count").GetInt32());
-        Assert.Equal("MeleeWeapon_Knife", regex.RootElement.GetProperty("data").GetProperty("results")[0].GetProperty("defName").GetString());
+        var regex = ToolDoc.Parse(SearchDefsTool.SearchDefs("^Melee", regex: true));
+        Assert.Equal(2, regex.RootElement.GetProperty("count").GetInt32());
+        Assert.Equal("MeleeWeapon_Knife", regex.RootElement.GetProperty("results")[0].GetProperty("defName").GetString());
         regex.Dispose();
 
         // limit：0 = 全部，999 → 50（超出实际命中则返回全部）。
-        var low = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", limit: 0));
-        Assert.Equal(4, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+        var low = ToolDoc.Parse(SearchDefsTool.SearchDefs("knife", limit: 0));
+        Assert.Equal(4, low.RootElement.GetProperty("count").GetInt32());
         low.Dispose();
 
-        var high = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", limit: 999));
-        Assert.Equal(4, high.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+        var high = ToolDoc.Parse(SearchDefsTool.SearchDefs("knife", limit: 999));
+        Assert.Equal(4, high.RootElement.GetProperty("count").GetInt32());
         high.Dispose();
 
         // 空 query → invalid_argument。
-        var empty = JsonDocument.Parse(SearchDefsTool.SearchDefs(""));
-        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var empty = ToolDoc.Parse(SearchDefsTool.SearchDefs(""));
+        Assert.Equal("invalid_argument", empty.RootElement.GetProperty("code").GetString());
         empty.Dispose();
     }
 
@@ -492,11 +492,11 @@ public class DefToolsTests : IDisposable
     public void SearchDefTemplates_IdentifierScoring()
     {
         // "BaseMeleeWeapon"：模板 Name 精确 100 + 3 个子节点 ParentName 精确 100 → count=4（同分按标识符字典序）。
-        var exact = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon"));
+        var exact = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon"));
         using (exact)
         {
-            Assert.Equal("ok", exact.RootElement.GetProperty("status").GetString());
-            var data = exact.RootElement.GetProperty("data");
+            // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+            var data = exact.RootElement;
             Assert.Equal(4, data.GetProperty("count").GetInt32());
             Assert.Equal(4, data.GetProperty("totalMatches").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
@@ -515,10 +515,10 @@ public class DefToolsTests : IDisposable
         }
 
         // "MeleeWeapon"：defName 前缀 80（MeleeWeapon_Knife 两个来源 + MeleeWeapon_Sword）> Name 包含 60（BaseMeleeWeapon）→ count=4。
-        var contains = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("MeleeWeapon"));
+        var contains = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("MeleeWeapon"));
         using (contains)
         {
-            var data = contains.RootElement.GetProperty("data");
+            var data = contains.RootElement;
             Assert.Equal(4, data.GetProperty("count").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
             Assert.Equal("MeleeWeapon_Knife", results[0].GetProperty("defName").GetString());
@@ -531,10 +531,10 @@ public class DefToolsTests : IDisposable
         }
 
         // "base"：Name 前缀 80（模板）+ ParentName 前缀 80（3 个子节点）→ count=4。
-        var prefix = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("base"));
+        var prefix = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("base"));
         using (prefix)
         {
-            var data = prefix.RootElement.GetProperty("data");
+            var data = prefix.RootElement;
             Assert.Equal(4, data.GetProperty("count").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
             Assert.All(results, r => Assert.Equal(80, r.GetProperty("matchScore").GetInt32()));
@@ -543,10 +543,10 @@ public class DefToolsTests : IDisposable
 
         // "knife"：只按 defName/Name/ParentName 匹配——defName 精确 100（Knife）+ defName 包含 60（MeleeWeapon_Knife×2、Recipe_Knife）；
         // label 命中（Dagger 的 "Knife of the Dagger"、BaseMeleeWeapon 的 "base knife"）不再计入 → count=4。
-        var byId = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("knife"));
+        var byId = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("knife"));
         using (byId)
         {
-            var data = byId.RootElement.GetProperty("data");
+            var data = byId.RootElement;
             Assert.Equal(4, data.GetProperty("count").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
             Assert.Equal("Knife", results[0].GetProperty("defName").GetString());
@@ -564,53 +564,53 @@ public class DefToolsTests : IDisposable
     public void SearchDefTemplates_TypeModFilters_Regex_And_Limit()
     {
         // type 过滤：模板是 ThingDef，指定 RecipeDef → 空结果（不报错）。
-        var byType = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", type: "RecipeDef"));
+        var byType = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", type: "RecipeDef"));
         using (byType)
         {
-            Assert.Equal("ok", byType.RootElement.GetProperty("status").GetString());
-            Assert.Equal(0, byType.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+            Assert.Equal(0, byType.RootElement.GetProperty("count").GetInt32());
         }
 
         // mod 过滤：Core 下命中模板（Name）+ MeleeWeapon_Knife/Sword（ParentName）→ count=3；无效 mod → mod_not_found。
-        var byMod = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", mod: "ludeon.rimworld"));
+        var byMod = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", mod: "ludeon.rimworld"));
         using (byMod)
         {
-            Assert.Equal(3, byMod.RootElement.GetProperty("data").GetProperty("count").GetInt32());
-            Assert.Equal("ludeon.rimworld", byMod.RootElement.GetProperty("data").GetProperty("results")[0].GetProperty("packageId").GetString());
+            Assert.Equal(3, byMod.RootElement.GetProperty("count").GetInt32());
+            Assert.Equal("ludeon.rimworld", byMod.RootElement.GetProperty("results")[0].GetProperty("packageId").GetString());
         }
 
-        var badMod = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", mod: "NoSuchPack"));
+        var badMod = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", mod: "NoSuchPack"));
         using (badMod)
         {
-            Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("code").GetString());
         }
 
         // regex：^Base 命中模板 Name 与 3 个子节点 ParentName → count=4，各 50 分；无效正则 → invalid_regex。
-        var regex = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("^Base", regex: true));
+        var regex = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("^Base", regex: true));
         using (regex)
         {
-            var data = regex.RootElement.GetProperty("data");
+            var data = regex.RootElement;
             Assert.Equal(4, data.GetProperty("count").GetInt32());
             Assert.All(data.GetProperty("results").EnumerateArray(), r => Assert.Equal(50, r.GetProperty("matchScore").GetInt32()));
         }
 
-        var badRegex = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("[", regex: true));
+        var badRegex = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("[", regex: true));
         using (badRegex)
         {
-            Assert.Equal("invalid_regex", badRegex.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("invalid_regex", badRegex.RootElement.GetProperty("code").GetString());
         }
 
         // limit：0 = 全部；超出命中数返回全部（此处均 count=4）。
-        var low = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 0));
+        var low = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 0));
         using (low)
         {
-            Assert.Equal(4, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            Assert.Equal(4, low.RootElement.GetProperty("count").GetInt32());
         }
 
-        var high = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 999));
+        var high = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("BaseMeleeWeapon", limit: 999));
         using (high)
         {
-            Assert.Equal(4, high.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+            Assert.Equal(4, high.RootElement.GetProperty("count").GetInt32());
         }
     }
 
@@ -618,11 +618,11 @@ public class DefToolsTests : IDisposable
     public void SearchDefTemplates_XPathMode()
     {
         // @Name 谓词命中模板节点：matchedDefCount=0（无有效 Def）/count/totalMatches 均 1，无 matchScore 字段。
-        var xpath = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath: true));
+        var xpath = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath: true));
         using (xpath)
         {
-            Assert.Equal("ok", xpath.RootElement.GetProperty("status").GetString());
-            var data = xpath.RootElement.GetProperty("data");
+            // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+            var data = xpath.RootElement;
             Assert.Equal(0, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
@@ -635,19 +635,19 @@ public class DefToolsTests : IDisposable
         }
 
         // 基于普通元素（label）的谓词同样可命中模板。
-        var byLabel = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[label=\"base knife\"]", xpath: true));
+        var byLabel = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[label=\"base knife\"]", xpath: true));
         using (byLabel)
         {
-            var data = byLabel.RootElement.GetProperty("data");
+            var data = byLabel.RootElement;
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             Assert.Equal("BaseMeleeWeapon", data.GetProperty("results")[0].GetProperty("name").GetString());
         }
 
         // defName 谓词命中具体 Def（继承前原始节点）：Knife 仅 Core 一个来源 → count=1，matchedDefCount=1，结果含 defName 且无 matchScore。
-        var byDefName = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[defName=\"Knife\"]", xpath: true));
+        var byDefName = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[defName=\"Knife\"]", xpath: true));
         using (byDefName)
         {
-            var data = byDefName.RootElement.GetProperty("data");
+            var data = byDefName.RootElement;
             Assert.Equal(1, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             var r0 = data.GetProperty("results")[0];
@@ -660,10 +660,10 @@ public class DefToolsTests : IDisposable
 
         // @ParentName 谓词命中继承该模板的子节点：3 个原始节点（MeleeWeapon_Knife Core/ModA + MeleeWeapon_Sword）。
         // matchedDefCount 为去重后的有效 Def 标识符数（MeleeWeapon_Knife 两个来源合一 → 2）。
-        var byParent = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]", xpath: true));
+        var byParent = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]", xpath: true));
         using (byParent)
         {
-            var data = byParent.RootElement.GetProperty("data");
+            var data = byParent.RootElement;
             Assert.Equal(2, data.GetProperty("matchedDefCount").GetInt32());
             Assert.Equal(3, data.GetProperty("count").GetInt32());
             var results = data.GetProperty("results").EnumerateArray().ToList();
@@ -677,24 +677,24 @@ public class DefToolsTests : IDisposable
     public void SearchDefTemplates_Errors()
     {
         // 空 query → invalid_argument。
-        var empty = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates(""));
+        var empty = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates(""));
         using (empty)
         {
-            Assert.Equal("invalid_argument", empty.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("invalid_argument", empty.RootElement.GetProperty("code").GetString());
         }
 
         // 无效 xpath → invalid_xpath。
-        var badXpath = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[", xpath: true));
+        var badXpath = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[", xpath: true));
         using (badXpath)
         {
-            Assert.Equal("invalid_xpath", badXpath.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("invalid_xpath", badXpath.RootElement.GetProperty("code").GetString());
         }
 
         // xpath 模式带未知 mod → mod_not_found。
-        var badMod = JsonDocument.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath: true, mod: "NoSuchPack"));
+        var badMod = ToolDoc.Parse(SearchDefTemplatesTool.SearchDefTemplates("Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]", xpath: true, mod: "NoSuchPack"));
         using (badMod)
         {
-            Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("code").GetString());
         }
     }
 
@@ -706,18 +706,18 @@ public class DefToolsTests : IDisposable
     public void ListDefsByType_List_ModFilter_Paging()
     {
         var json = ListDefsByTypeTool.ListDefsByType("ThingDef");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal(4, data.GetProperty("count").GetInt32());
         Assert.Equal(4, data.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "Dagger", "Knife", "MeleeWeapon_Knife", "MeleeWeapon_Sword" },
             data.GetProperty("defNames").EnumerateArray().Select(e => e.GetString()).ToArray());
 
         // mod 过滤：仅有效来源为 Core 的 def。
-        var coreOnly = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", mod: "ludeon.rimworld"));
-        var data2 = coreOnly.RootElement.GetProperty("data");
+        var coreOnly = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", mod: "ludeon.rimworld"));
+        var data2 = coreOnly.RootElement;
         Assert.Equal(3, data2.GetProperty("count").GetInt32());
         Assert.Equal(3, data2.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "Dagger", "Knife", "MeleeWeapon_Sword" },
@@ -725,8 +725,8 @@ public class DefToolsTests : IDisposable
         coreOnly.Dispose();
 
         // 分页：limit=2, offset=1。
-        var page = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", limit: 2, offset: 1));
-        var data3 = page.RootElement.GetProperty("data");
+        var page = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", limit: 2, offset: 1));
+        var data3 = page.RootElement;
         Assert.Equal(2, data3.GetProperty("count").GetInt32());
         Assert.Equal(4, data3.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "Knife", "MeleeWeapon_Knife" },
@@ -734,8 +734,8 @@ public class DefToolsTests : IDisposable
         page.Dispose();
 
         // 类型忽略大小写。
-        var lower = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("thingdef"));
-        Assert.Equal(4, lower.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+        var lower = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("thingdef"));
+        Assert.Equal(4, lower.RootElement.GetProperty("count").GetInt32());
         lower.Dispose();
     }
 
@@ -743,23 +743,23 @@ public class DefToolsTests : IDisposable
     public void ListDefsByType_Errors()
     {
         // 类型不存在 → type_not_found。
-        var noType = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("NoSuchType"));
-        Assert.Equal("type_not_found", noType.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var noType = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("NoSuchType"));
+        Assert.Equal("type_not_found", noType.RootElement.GetProperty("code").GetString());
         noType.Dispose();
 
         // mod 无效 → mod_not_found。
-        var badMod = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", mod: "nope"));
-        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badMod = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", mod: "nope"));
+        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("code").GetString());
         badMod.Dispose();
 
         // offset < 0 → invalid_argument。
-        var badOffset = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", offset: -1));
-        Assert.Equal("invalid_argument", badOffset.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badOffset = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType("ThingDef", offset: -1));
+        Assert.Equal("invalid_argument", badOffset.RootElement.GetProperty("code").GetString());
         badOffset.Dispose();
 
         // 空 type → invalid_argument。
-        var emptyType = JsonDocument.Parse(ListDefsByTypeTool.ListDefsByType(""));
-        Assert.Equal("invalid_argument", emptyType.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var emptyType = ToolDoc.Parse(ListDefsByTypeTool.ListDefsByType(""));
+        Assert.Equal("invalid_argument", emptyType.RootElement.GetProperty("code").GetString());
         emptyType.Dispose();
     }
 
@@ -771,31 +771,31 @@ public class DefToolsTests : IDisposable
     public void ListDefTypes_List_ModFilter_Paging()
     {
         var json = ListDefTypesTool.ListDefTypes();
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal(2, data.GetProperty("count").GetInt32());
         Assert.Equal(2, data.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "RecipeDef", "ThingDef" },
             data.GetProperty("types").EnumerateArray().Select(e => e.GetString()).ToArray());
 
         // mod 过滤：仅保留存在该来源有效 Def 的类型。
-        var coreOnly = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "ludeon.rimworld"));
-        Assert.Equal(2, coreOnly.RootElement.GetProperty("data").GetProperty("count").GetInt32());
+        var coreOnly = ToolDoc.Parse(ListDefTypesTool.ListDefTypes(mod: "ludeon.rimworld"));
+        Assert.Equal(2, coreOnly.RootElement.GetProperty("count").GetInt32());
         coreOnly.Dispose();
 
         // ModA 仅提供 MeleeWeapon_Knife（覆盖 Core）→ 只有 ThingDef。
-        var modAOnly = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "Author.ModA"));
-        var data2 = modAOnly.RootElement.GetProperty("data");
+        var modAOnly = ToolDoc.Parse(ListDefTypesTool.ListDefTypes(mod: "Author.ModA"));
+        var data2 = modAOnly.RootElement;
         Assert.Equal(1, data2.GetProperty("count").GetInt32());
         Assert.Equal(new[] { "ThingDef" },
             data2.GetProperty("types").EnumerateArray().Select(e => e.GetString()).ToArray());
         modAOnly.Dispose();
 
         // 分页：limit=1, offset=1。
-        var page = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(limit: 1, offset: 1));
-        var data3 = page.RootElement.GetProperty("data");
+        var page = ToolDoc.Parse(ListDefTypesTool.ListDefTypes(limit: 1, offset: 1));
+        var data3 = page.RootElement;
         Assert.Equal(1, data3.GetProperty("count").GetInt32());
         Assert.Equal(2, data3.GetProperty("total").GetInt32());
         Assert.Equal(new[] { "ThingDef" },
@@ -807,13 +807,13 @@ public class DefToolsTests : IDisposable
     public void ListDefTypes_Errors()
     {
         // mod 无效 → mod_not_found。
-        var badMod = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(mod: "nope"));
-        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badMod = ToolDoc.Parse(ListDefTypesTool.ListDefTypes(mod: "nope"));
+        Assert.Equal("mod_not_found", badMod.RootElement.GetProperty("code").GetString());
         badMod.Dispose();
 
         // offset < 0 → invalid_argument。
-        var badOffset = JsonDocument.Parse(ListDefTypesTool.ListDefTypes(offset: -1));
-        Assert.Equal("invalid_argument", badOffset.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var badOffset = ToolDoc.Parse(ListDefTypesTool.ListDefTypes(offset: -1));
+        Assert.Equal("invalid_argument", badOffset.RootElement.GetProperty("code").GetString());
         badOffset.Dispose();
     }
 }

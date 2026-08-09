@@ -412,8 +412,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
         # 1) 基线：首次全量构建（full），写入缓存指纹（后续增量 diff 的基线）。
         def baseline(client) -> int:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "基线初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "基线初始化应成功")
+            data = payload
             check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
             check(data["defCount"] > 0, "基线 defCount 应大于 0")
             print(f"[ok] 基线全量构建（full）defCount={data['defCount']} "
@@ -428,8 +428,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 
         def changed(client) -> None:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "增量初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "增量初始化应成功")
+            data = payload
             check(data["updateMode"] == "incremental",
                   f"修改 XML 后应为 incremental，实际: {data['updateMode']}")
             check(any(f.endswith("Override.xml") for f in data["changedFiles"] or []),
@@ -442,13 +442,13 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
                   f"defCount={data['defCount']}（与基线一致）")
 
             # 增量生效：get_def_data / search_defs（文本 + xpath）均反映新 label。
-            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})
             check(d["label"] == "knife mk3", f"增量后 label 应为 knife mk3，实际: {d['label']!r}")
-            s = call_tool(client, "search_defs", {"query": "knife mk3"})["data"]
+            s = call_tool(client, "search_defs", {"query": "knife mk3"})
             check(s["totalMatches"] >= 1 and any(r["defName"] == KNIFE for r in s["results"]),
                   f"search_defs 应命中新 label（knife mk3），实际 total={s['totalMatches']}")
             x = call_tool(client, "search_defs",
-                          {"query": f'Defs/ThingDef[defName="{KNIFE}"]', "xpath": True})["data"]
+                          {"query": f'Defs/ThingDef[defName="{KNIFE}"]', "xpath": True})
             check(x["totalMatches"] == 1 and x["results"][0]["label"] == "knife mk3",
                   f"xpath 应命中 1 个且 label=knife mk3，实际 total={x['totalMatches']} "
                   f"label={x['results'][0]['label']!r}")
@@ -461,8 +461,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 
         def added(client) -> None:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "增量初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "增量初始化应成功")
+            data = payload
             check(data["updateMode"] == "incremental",
                   f"新增文件后应为 incremental，实际: {data['updateMode']}")
             check(any(f.endswith("NewWeapon.xml") for f in data["addedFiles"] or []),
@@ -475,27 +475,27 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
                   f"defCount={data['defCount']}（基线 +1）")
 
             # 新 def 可查询：get_def_data（含继承合并）/ search_defs / xpath / list_defs_by_type。
-            d = call_tool(client, "get_def_data", {"defName": MACHETE})["data"]
+            d = call_tool(client, "get_def_data", {"defName": MACHETE})
             check(d["type"] == "ThingDef" and d["label"] == "machete"
                   and d["parentName"] == "BaseMeleeWeapon" and d["inheritanceDepth"] == 1,
                   f"新 def 应完整解析（ThingDef/machete/BaseMeleeWeapon/depth=1），实际: "
                   f"type={d['type']} label={d['label']!r} parent={d['parentName']} depth={d['inheritanceDepth']}")
             check(d["mod"] == "Author.A (Local)", f"新 def 应来自 ModA，实际: {d['mod']}")
-            s = call_tool(client, "search_defs", {"query": "machete"})["data"]
+            s = call_tool(client, "search_defs", {"query": "machete"})
             check(any(r["defName"] == MACHETE for r in s["results"]),
                   f"search_defs 应命中新 def，实际 total={s['totalMatches']}")
             x = call_tool(client, "search_defs",
-                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})["data"]
+                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})
             check(x["totalMatches"] == 1, f"xpath 应命中新 def 1 个，实际: {x['totalMatches']}")
-            l = call_tool(client, "list_defs_by_type", {"type": "ThingDef", "limit": 0})["data"]
+            l = call_tool(client, "list_defs_by_type", {"type": "ThingDef", "limit": 0})
             check(MACHETE in l["defNames"],
                   "list_defs_by_type(ThingDef) 应含新 def MeleeWeapon_Machete")
             # list_def_types：类型列表应包含 ThingDef（新 def 仍为该类型）。
-            t = call_tool(client, "list_def_types")["data"]
+            t = call_tool(client, "list_def_types")
             check("ThingDef" in t["types"] and t["total"] >= 1,
                   f"list_def_types 应包含 ThingDef，实际: {t['types']}")
             # mod 过滤：仅保留存在该来源有效 Def 的类型（ModA 只提供 ThingDef）。
-            t_mod = call_tool(client, "list_def_types", {"mod": "Author.A"})["data"]
+            t_mod = call_tool(client, "list_def_types", {"mod": "Author.A"})
             check(t_mod["types"] == ["ThingDef"],
                   f"list_def_types(mod=Author.A) 应为 [ThingDef]，实际: {t_mod['types']}")
             print("[ok] 增加数据已生效：get_def_data / search_defs / xpath / list_defs_by_type / "
@@ -508,8 +508,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 
         def removed_file(client) -> None:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "增量初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "增量初始化应成功")
+            data = payload
             check(data["updateMode"] == "incremental",
                   f"删除文件后应为 incremental，实际: {data['updateMode']}")
             check(any(f.endswith("NewWeapon.xml") for f in data["removedFiles"] or []),
@@ -523,14 +523,14 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 
             # 被删 def 应不可查询：get_def_data → def_not_found；search_defs / xpath 0 命中；既有 def 不受影响。
             e = call_tool(client, "get_def_data", {"defName": MACHETE})
-            check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
-                  f"删除后 get_def_data 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
-            s = call_tool(client, "search_defs", {"query": "machete"})["data"]
+            check(e["code"] == "def_not_found",
+                  f"删除后 get_def_data 应返回 def_not_found，实际: {e.get('code')}")
+            s = call_tool(client, "search_defs", {"query": "machete"})
             check(s["totalMatches"] == 0, f"删除后 search_defs(machete) 应 0 命中，实际: {s['totalMatches']}")
             x = call_tool(client, "search_defs",
-                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})["data"]
+                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})
             check(x["totalMatches"] == 0, f"删除后 xpath 应 0 命中，实际: {x['totalMatches']}")
-            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})
             check(d["label"] == "knife mk3", f"删除后 Knife 应保持 knife mk3，实际: {d['label']!r}")
             print("[ok] 减少数据已生效：get_def_data → def_not_found、search_defs/xpath 0 命中、既有 def 不受影响")
 
@@ -541,8 +541,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
 
         def removed_within_file(client) -> None:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "增量初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "增量初始化应成功")
+            data = payload
             check(data["updateMode"] == "incremental",
                   f"改动文件移除 def 后应为 incremental，实际: {data['updateMode']}")
             check(any(f.endswith("ThingDefs_Weapons.xml") for f in data["changedFiles"] or []),
@@ -553,9 +553,9 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
                   f"changedFiles={data['changedFiles']} defCount={data['defCount']}（基线 -1）")
 
             e = call_tool(client, "get_def_data", {"defName": SWORD})
-            check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
-                  f"移除后 get_def_data(Sword) 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
-            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            check(e["code"] == "def_not_found",
+                  f"移除后 get_def_data(Sword) 应返回 def_not_found，实际: {e.get('code')}")
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})
             check(d["label"] == "knife mk3", f"移除 Sword 后 Knife 应保持 knife mk3，实际: {d['label']!r}")
             print("[ok] 文件内移除 def 已生效：Sword → def_not_found、Knife 不受影响")
 
@@ -564,8 +564,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
         # 6) 全部增量后指纹应已更新：再次初始化应为 cache-hit。
         def cache_hit(client) -> None:
             payload = call_tool(client, "initialize_def_database")
-            check(payload["status"] == "ok", "再次初始化应成功")
-            data = payload["data"]
+            check("status" not in payload, "再次初始化应成功")
+            data = payload
             check(data["updateMode"] == "cache-hit",
                   f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
             check(data["defCount"] == base_def_count - 1,
@@ -631,10 +631,10 @@ def measure(label: str, perf: list[tuple[str, float]], fn):
 
 
 def ok(payload: dict, name: str) -> dict:
-    check(payload["status"] == "ok", f"{name} 应成功")
+    check("status" not in payload, f"{name} 应成功")
     check(isinstance(payload.get("durationMs"), (int, float)) and payload["durationMs"] >= 0,
           f"{name} 应返回消耗毫秒数 durationMs")
-    return payload["data"]
+    return payload
 
 
 def format_timings(data: dict) -> str:
@@ -743,13 +743,13 @@ def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_p
     # 7) 错误路径：无效 xpath → invalid_xpath；未知 mod → mod_not_found。
     (e, _) = measure("search_defs(invalid xpath) 错误路径", perf,
                      lambda: call_tool(client, "search_defs", {"query": "Defs/ThingDef[", "xpath": True}))
-    check(e["status"] == "error" and e["error"]["code"] == "invalid_xpath",
-          f"无效 xpath 应返回 invalid_xpath，实际: {e.get('error', {}).get('code')}")
+    check(e["code"] == "invalid_xpath",
+          f"无效 xpath 应返回 invalid_xpath，实际: {e.get('code')}")
     (e2, _) = measure("search_defs(xpath+未知mod) 错误路径", perf,
                       lambda: call_tool(client, "search_defs",
                                         {"query": 'Defs/ThingDef[defName="MeleeWeapon_Knife"]', "xpath": True, "mod": "no.such.mod"}))
-    check(e2["status"] == "error" and e2["error"]["code"] == "mod_not_found",
-          f"未知 mod 应返回 mod_not_found，实际: {e2.get('error', {}).get('code')}")
+    check(e2["code"] == "mod_not_found",
+          f"未知 mod 应返回 mod_not_found，实际: {e2.get('code')}")
     print("[ok] search_defs（invalid_xpath / mod_not_found 错误路径）")
 
     # 8) 重复宽查询：复用文档 + 编译缓存，对比首次展示收益。
@@ -950,8 +950,8 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     # --- get_def_data 错误路径 ---
     (e, _) = measure("get_def_data(defName=不存在) 错误路径", perf,
                      lambda: call_tool(client, "get_def_data", {"defName": "NoSuchDef_ShouldNotExist"}))
-    check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
-          f"不存在 defName 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
+    check(e["code"] == "def_not_found",
+          f"不存在 defName 应返回 def_not_found，实际: {e.get('code')}")
     print("[ok] get_def_data（def_not_found 错误路径）")
 
     # --- get_def_patches ---
@@ -989,8 +989,8 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     # --- search_defs 错误路径 ---
     (e2, _) = measure("search_defs(invalid_regex) 错误路径", perf,
                       lambda: call_tool(client, "search_defs", {"query": "[", "regex": True}))
-    check(e2["status"] == "error" and e2["error"]["code"] == "invalid_regex",
-          f"无效正则应返回 invalid_regex，实际: {e2.get('error', {}).get('code')}")
+    check(e2["code"] == "invalid_regex",
+          f"无效正则应返回 invalid_regex，实际: {e2.get('code')}")
     print("[ok] search_defs（invalid_regex 错误路径）")
 
     # --- search_defs：xpath 模式（正确性 + 性能：首次文档构建 / warm 求值对比）---
@@ -1061,8 +1061,8 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           "list_languages(mod=Core) 激活语言应与未过滤一致")
     # 无效 mod → mod_not_found。
     e_ll = call_tool(client, "list_languages", {"mod": "NoSuchPack"})
-    check(e_ll["status"] == "error" and e_ll["error"]["code"] == "mod_not_found",
-          f"list_languages(未知 mod) 应返回 mod_not_found，实际: {e_ll.get('error', {}).get('code')}")
+    check(e_ll["code"] == "mod_not_found",
+          f"list_languages(未知 mod) 应返回 mod_not_found，实际: {e_ll.get('code')}")
     print(f"[ok] list_languages(mod=Core) count={langs_core['count']} 耗时={ms_core:.0f}ms "
           f"(mod_not_found 错误路径通过)")
 

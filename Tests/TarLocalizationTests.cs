@@ -85,8 +85,8 @@ public class TarLocalizationTests : LocalizationTestBase
     {
         var json = FindTranslationTool.FindTranslation(
             query: "Привет", defInjected: false, regex: false, language: "TarLingo Full Name");
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Equal("keyed", data.GetProperty("kind").GetString());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
         var m = data.GetProperty("matches")[0];

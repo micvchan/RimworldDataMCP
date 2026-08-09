@@ -15,7 +15,7 @@ namespace RimworldDataServer.Services;
 ///     （含预期参数清单与相似参数名建议），不进入工具调用；
 ///  2. 异常侧转换：捕获 SDK 参数绑定异常（ArgumentException / JsonException），转为结构化错误。
 /// 工具方法体内的业务校验（如 get_def_template 的 name/defName 二选一）仍由 ResponseFormatter.TryExecute
-/// 处理，本守卫不干预；错误响应保持 { status, message, details, error, durationMs } 结构。
+/// 处理，本守卫不干预；错误响应保持 { code, message, details, hints, durationMs } 结构（IsError=true）。
 /// </summary>
 public static class CallToolErrorGuard
 {
@@ -168,7 +168,7 @@ public static class CallToolErrorGuard
         parts.Add("已收到参数：" + (receivedKeys.Count == 0 ? "（无）" : string.Join("、", receivedKeys)));
 
         var details = $"调用工具 '{paramsValue.Name}' 失败：参数无效。{string.Join("；", parts)}";
-        return ErrorResult(paramsValue.Name, details, hints, stopwatch.Elapsed.TotalMilliseconds);
+        return ErrorResult(details, hints, stopwatch.Elapsed.TotalMilliseconds);
     }
 
     /// <summary>
@@ -194,7 +194,7 @@ public static class CallToolErrorGuard
             var paramName = ExtractRequiredParamName(ex.Message);
             var details = $"调用工具 '{paramsValue.Name}' 失败：缺少必填参数 '{paramName}'。" +
                           $"预期参数：{expected}；已收到参数：{(receivedKeys.Count > 0 ? string.Join("、", receivedKeys) : "（无）")}。";
-            return ErrorResult(paramsValue.Name, details,
+            return ErrorResult(details,
                 [new ToolErrorHint(paramsValue.Name, hintArgs, $"缺少必填参数 '{paramName}'。")],
                 stopwatch.Elapsed.TotalMilliseconds);
         }
@@ -204,7 +204,7 @@ public static class CallToolErrorGuard
         {
             var details = $"调用工具 '{paramsValue.Name}' 失败：参数类型错误。" +
                           $"预期参数：{expected}；已收到参数：{(receivedKeys.Count > 0 ? string.Join("、", receivedKeys) : "（无）")}。";
-            return ErrorResult(paramsValue.Name, details,
+            return ErrorResult(details,
                 [new ToolErrorHint(paramsValue.Name, hintArgs, "参数类型与预期不符，请检查参数值类型。")],
                 stopwatch.Elapsed.TotalMilliseconds);
         }
@@ -267,13 +267,8 @@ public static class CallToolErrorGuard
         return prev[b.Length];
     }
 
-    private static CallToolResult ErrorResult(string toolName, string details, IEnumerable<ToolErrorHint> hints, double durationMs)
+    private static CallToolResult ErrorResult(string details, IEnumerable<ToolErrorHint> hints, double durationMs)
     {
-        var json = ResponseFormatter.Error("invalid_argument", "Invalid argument", details, hints, durationMs);
-        return new CallToolResult
-        {
-            IsError = true,
-            Content = new ContentBlock[] { new TextContentBlock { Text = json } },
-        };
+        return ResponseFormatter.Error("invalid_argument", "Invalid argument", details, hints, durationMs);
     }
 }

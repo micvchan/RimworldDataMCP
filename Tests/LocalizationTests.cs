@@ -194,9 +194,9 @@ public class LocalizationTests : LocalizationTestBase
     public void SearchDefs_InvalidLanguage_ReturnsLanguageNotFound()
     {
         var json = SearchDefsTool.SearchDefs("knife", language: "NoSuchLang");
-        using var doc = JsonDocument.Parse(json);
-        Assert.Equal("error", doc.RootElement.GetProperty("status").GetString());
-        Assert.Equal("language_not_found", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var doc = ToolDoc.Parse(json);
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("language_not_found", doc.RootElement.GetProperty("code").GetString());
     }
 
     // ------------------------------------------------------------------
@@ -207,8 +207,8 @@ public class LocalizationTests : LocalizationTestBase
     public void GetDefData_InjectTranslation_ChineseLabelAndDescription()
     {
         var json = GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife", injectTranslation: true, language: "ChineseSimplified");
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         var xml = data.GetProperty("xml").GetString()!;
         Assert.Contains("<label>小刀</label>", xml);
         Assert.Contains("<description>锋利的刀</description>", xml);
@@ -219,8 +219,8 @@ public class LocalizationTests : LocalizationTestBase
     public void GetDefData_DefaultNoInjection_OmitsTranslationLanguage()
     {
         var json = GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife");
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Contains("<label>mod knife</label>", data.GetProperty("xml").GetString()!);
         Assert.False(data.TryGetProperty("translationLanguage", out _));
     }
@@ -234,8 +234,8 @@ public class LocalizationTests : LocalizationTestBase
     {
         // 中文：key 精确命中 Greeting（默认 Keyed，defInjected=false）。
         var zh = FindTranslationTool.FindTranslation("Greeting", language: "ChineseSimplified");
-        using var doc1 = JsonDocument.Parse(zh);
-        var m0 = doc1.RootElement.GetProperty("data").GetProperty("matches")[0];
+        using var doc1 = ToolDoc.Parse(zh);
+        var m0 = doc1.RootElement.GetProperty("matches")[0];
         Assert.Equal("keyed", m0.GetProperty("kind").GetString());
         Assert.Equal("Greeting", m0.GetProperty("key").GetString());
         Assert.Equal("你好", m0.GetProperty("value").GetString());
@@ -246,20 +246,20 @@ public class LocalizationTests : LocalizationTestBase
         doc1.Dispose();
 
         // 中文：value 包含命中。
-        var zh2 = JsonDocument.Parse(FindTranslationTool.FindTranslation("你好", language: "ChineseSimplified"));
-        Assert.Equal(40, zh2.RootElement.GetProperty("data").GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
+        var zh2 = ToolDoc.Parse(FindTranslationTool.FindTranslation("你好", language: "ChineseSimplified"));
+        Assert.Equal(40, zh2.RootElement.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         zh2.Dispose();
 
         // 默认激活语言（无 prefs → English）：key 包含命中 Greeting（"eet"）。
-        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("eet"));
-        var data2 = en.RootElement.GetProperty("data");
+        var en = ToolDoc.Parse(FindTranslationTool.FindTranslation("eet"));
+        var data2 = en.RootElement;
         Assert.Equal("Hello from ModA", data2.GetProperty("matches")[0].GetProperty("value").GetString());
         Assert.Equal(60, data2.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en.Dispose();
 
         // value 包含命中（"Hello" 不在 key 中，仅在 value 中）。
-        var en2 = JsonDocument.Parse(FindTranslationTool.FindTranslation("Hello"));
-        Assert.Equal(40, en2.RootElement.GetProperty("data").GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
+        var en2 = ToolDoc.Parse(FindTranslationTool.FindTranslation("Hello"));
+        Assert.Equal(40, en2.RootElement.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en2.Dispose();
     }
 
@@ -267,16 +267,16 @@ public class LocalizationTests : LocalizationTestBase
     public void FindTranslation_Keyed_Regex()
     {
         // regex：key 正则 ^Greeting$ 精确命中（50 分）。
-        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("^Greeting$", regex: true, language: "English"));
-        var data = en.RootElement.GetProperty("data");
+        var en = ToolDoc.Parse(FindTranslationTool.FindTranslation("^Greeting$", regex: true, language: "English"));
+        var data = en.RootElement;
         Assert.Equal("keyed", data.GetProperty("kind").GetString());
         Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
         Assert.Equal(50, data.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en.Dispose();
 
         // 无效正则 → invalid_regex。
-        var bad = JsonDocument.Parse(FindTranslationTool.FindTranslation("[", regex: true, language: "English"));
-        Assert.Equal("invalid_regex", bad.RootElement.GetProperty("error").GetProperty("code").GetString());
+        var bad = ToolDoc.Parse(FindTranslationTool.FindTranslation("[", regex: true, language: "English"));
+        Assert.Equal("invalid_regex", bad.RootElement.GetProperty("code").GetString());
         bad.Dispose();
     }
 
@@ -284,8 +284,8 @@ public class LocalizationTests : LocalizationTestBase
     public void FindTranslation_DefInjected_DefNameAndField()
     {
         // defName 精确命中（100 分）→ English 注入 label。
-        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("MeleeWeapon_Knife", defInjected: true, language: "English"));
-        var data = en.RootElement.GetProperty("data");
+        var en = ToolDoc.Parse(FindTranslationTool.FindTranslation("MeleeWeapon_Knife", defInjected: true, language: "English"));
+        var data = en.RootElement;
         Assert.Equal("defInjected", data.GetProperty("kind").GetString());
         var m0 = data.GetProperty("matches")[0];
         Assert.Equal("MeleeWeapon_Knife", m0.GetProperty("defName").GetString());
@@ -297,8 +297,8 @@ public class LocalizationTests : LocalizationTestBase
         en.Dispose();
 
         // 中文：value 包含命中（25 分）。
-        var zh = JsonDocument.Parse(FindTranslationTool.FindTranslation("锋利的", defInjected: true, language: "ChineseSimplified"));
-        var zhData = zh.RootElement.GetProperty("data");
+        var zh = ToolDoc.Parse(FindTranslationTool.FindTranslation("锋利的", defInjected: true, language: "ChineseSimplified"));
+        var zhData = zh.RootElement;
         Assert.Equal("锋利的刀", zhData.GetProperty("matches")[0].GetProperty("value").GetString());
         Assert.Equal(25, zhData.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         zh.Dispose();
@@ -308,8 +308,8 @@ public class LocalizationTests : LocalizationTestBase
     public void FindTranslation_DefInjected_Regex()
     {
         // regex：defName 正则 ^Melee 命中（50 分）。
-        var en = JsonDocument.Parse(FindTranslationTool.FindTranslation("^Melee", defInjected: true, regex: true, language: "English"));
-        var data = en.RootElement.GetProperty("data");
+        var en = ToolDoc.Parse(FindTranslationTool.FindTranslation("^Melee", defInjected: true, regex: true, language: "English"));
+        var data = en.RootElement;
         Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
         Assert.Equal(50, data.GetProperty("matches")[0].GetProperty("matchScore").GetInt32());
         en.Dispose();
@@ -319,8 +319,8 @@ public class LocalizationTests : LocalizationTestBase
     public void FindTranslation_InvalidLanguage_Error()
     {
         var json = FindTranslationTool.FindTranslation("x", language: "NoSuchLang");
-        using var doc = JsonDocument.Parse(json);
-        Assert.Equal("language_not_found", doc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var doc = ToolDoc.Parse(json);
+        Assert.Equal("language_not_found", doc.RootElement.GetProperty("code").GetString());
     }
 
     // ------------------------------------------------------------------
@@ -331,8 +331,8 @@ public class LocalizationTests : LocalizationTestBase
     public void ListLanguages_ReturnsFriendlyNames_ActiveIsDefaultEnglish()
     {
         var json = ListLanguagesTool.ListLanguages();
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Equal(new[] { "ChineseSimplified", "English" },
             data.GetProperty("languages").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.Equal(2, data.GetProperty("count").GetInt32());
@@ -370,8 +370,8 @@ public class LocalizationTests : LocalizationTestBase
 
         // 工具层：mod 过滤 + 激活语言不变。
         var json = ListLanguagesTool.ListLanguages(mod: "Author.ModB");
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Equal(new[] { "English" },
             data.GetProperty("languages").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
@@ -379,8 +379,8 @@ public class LocalizationTests : LocalizationTestBase
 
         // mod 无效 → mod_not_found。
         var bad = ListLanguagesTool.ListLanguages(mod: "NoSuchPack");
-        using var badDoc = JsonDocument.Parse(bad);
-        Assert.Equal("mod_not_found", badDoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var badDoc = ToolDoc.Parse(bad);
+        Assert.Equal("mod_not_found", badDoc.RootElement.GetProperty("code").GetString());
     }
 
     // ------------------------------------------------------------------
@@ -436,8 +436,8 @@ public class LocalizationActiveLanguageTests : LocalizationTestBase
         Assert.Equal("ChineseSimplified", active!.FriendlyNameEnglish);
 
         var json = ListLanguagesTool.ListLanguages();
-        using var doc = JsonDocument.Parse(json);
-        Assert.Equal("ChineseSimplified", doc.RootElement.GetProperty("data").GetProperty("activeLanguage").GetString());
+        using var doc = ToolDoc.Parse(json);
+        Assert.Equal("ChineseSimplified", doc.RootElement.GetProperty("activeLanguage").GetString());
     }
 
     [Fact]
@@ -457,8 +457,8 @@ public class LocalizationActiveLanguageTests : LocalizationTestBase
     public void GetDefData_InjectTranslation_DefaultLanguage_IsActive()
     {
         var json = GetDefDataTool.GetDefData(defName: "MeleeWeapon_Knife", injectTranslation: true);
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Contains("<label>小刀</label>", data.GetProperty("xml").GetString()!);
         Assert.Equal("ChineseSimplified", data.GetProperty("translationLanguage").GetString());
     }
@@ -492,8 +492,8 @@ public class LocalizationPlainFirstMergeTests : LocalizationTestBase
 
         // list_languages 不出现同名条目，激活语言为 ChineseSimplified。
         var json = ListLanguagesTool.ListLanguages();
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        var data = doc.RootElement;
         Assert.Equal(new[] { "ChineseSimplified", "English" },
             data.GetProperty("languages").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.Equal(2, data.GetProperty("count").GetInt32());

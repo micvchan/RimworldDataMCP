@@ -1,11 +1,17 @@
+using System.Diagnostics;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using ModelContextProtocol.Protocol;
 
 namespace RimworldDataServer.Services;
 
 /// <summary>
-/// Provides standardized JSON response formatting for all MCP server endpoints.
+/// 工具响应格式化：正文即内容本身，不再包裹 { status, data, durationMs } 信封。
+/// 成功响应：正文 = data 序列化（durationMs 并入顶层），IsError=false；
+/// 错误响应：正文 = { code, message, details, hints, durationMs }，IsError=true，
+/// 成功/失败状态由 MCP 协议的 CallToolResult.IsError 表达。
 /// </summary>
 public static class ResponseFormatter
 {
@@ -18,40 +24,50 @@ public static class ResponseFormatter
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public static string Success<T>(T data, double durationMs)
+    /// <summary>成功响应：正文 = data 序列化（durationMs 并入顶层），IsError=false。</summary>
+    public static CallToolResult Success<T>(T data, double durationMs)
     {
-        return JsonSerializer.Serialize(new { status = "ok", data, durationMs }, DefaultOptions);
+        return Text(MergeData(data, durationMs), isError: false);
     }
 
-    public static string Success()
+    /// <summary>成功响应（无数据）：正文 = { durationMs }，IsError=false。</summary>
+    public static CallToolResult Success(double durationMs)
     {
-        return JsonSerializer.Serialize(new { status = "ok" }, DefaultOptions);
+        return Text(new JsonObject { ["durationMs"] = durationMs }, isError: false);
     }
 
-    public static string Error(string code, string message, object? details = null, IEnumerable<ToolErrorHint>? hints = null, double durationMs = 0)
+    /// <summary>错误响应：正文 = { code, message, details, hints, durationMs }，IsError=true。</summary>
+    public static CallToolResult Error(string code, string message, object? details = null, IEnumerable<ToolErrorHint>? hints = null, double durationMs = 0)
     {
-        var response = new
+        var node = new JsonObject
         {
-            status = "error",
-            message = message,
-            details = details,
-            error = new
-            {
-                code = code,
-                message = message,
-                details = details,
-                hints = hints
-            },
-            durationMs = durationMs
+            ["code"] = code,
+            ["message"] = message
         };
-
-        return JsonSerializer.Serialize(response, DefaultOptions);
+        if (details is not null)
+            node["details"] = JsonSerializer.SerializeToNode(details, DefaultOptions);
+        if (hints is not null)
+        {
+            var arr = new JsonArray();
+            foreach (var hint in hints)
+            {
+                var item = new JsonObject { ["tool"] = hint.Tool };
+                if (hint.Arguments is not null)
+                    item["arguments"] = JsonSerializer.SerializeToNode(hint.Arguments, DefaultOptions);
+                if (hint.Reason is not null)
+                    item["reason"] = hint.Reason;
+                arr.Add(item);
+            }
+            node["hints"] = arr;
+        }
+        node["durationMs"] = durationMs;
+        return Text(node, isError: true);
     }
 
-    /// <summary>Execute an operation and return a formatted response, mapping exceptions to structured errors.</summary>
-    public static string TryExecute<T>(Func<T> operation)
+    /// <summary>执行操作并返回响应；异常映射为结构化错误（IsError=true）。</summary>
+    public static CallToolResult TryExecute<T>(Func<T> operation)
     {
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var stopwatch = Stopwatch.StartNew();
         try
         {
             return Success(operation(), stopwatch.Elapsed.TotalMilliseconds);
@@ -72,5 +88,33 @@ public static class ResponseFormatter
         {
             return Error("internal_error", "Internal error", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
+    }
+
+    /// <summary>把 data 序列化为 JSON 并把 durationMs 并入顶层；data 为 null 时正文仅 { durationMs }，非对象时以 { value, durationMs } 呈现。</summary>
+    private static JsonObject MergeData<T>(T data, double durationMs)
+    {
+        if (data is null)
+            return new JsonObject { ["durationMs"] = durationMs };
+
+        var node = JsonSerializer.SerializeToNode(data, DefaultOptions);
+        if (node is JsonObject obj)
+        {
+            obj["durationMs"] = durationMs;
+            return obj;
+        }
+        return new JsonObject
+        {
+            ["value"] = node?.DeepClone(),
+            ["durationMs"] = durationMs
+        };
+    }
+
+    private static CallToolResult Text(JsonNode node, bool isError)
+    {
+        return new CallToolResult
+        {
+            IsError = isError,
+            Content = new ContentBlock[] { new TextContentBlock { Text = node.ToJsonString(DefaultOptions) } }
+        };
     }
 }

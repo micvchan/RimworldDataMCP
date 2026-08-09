@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class SearchDefTemplatesTool
 {
     [McpServerTool(Name = "search_def_templates"), Description("在 Def 数据库中按 defName、模板 Name 或 ParentName 搜索原始节点（模板 与 继承前的具体 Def，两者继承前数据均不完整），regex=true 时按正则匹配 defName/Name/ParentName，可按 type（Def 类型）与 mod（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。不匹配 label（模板不一定有 label，且翻译注入发生在继承之后）。xpath=true 时改为把 query 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（可基于任意 XML 元素/谓词命中单个或多个），忽略 regex/type，mod 过滤器仍生效，响应附 matchedDefCount（xpath 命中的有效 Def 标识符数；原始节点在 results 返回，含命中 Def 的继承前 XML）。")]
-    public static string SearchDefTemplates(
+    public static CallToolResult SearchDefTemplates(
         [Description("搜索词：defName、模板 Name 或 ParentName 的子串/前缀/精确（大小写不敏感）；regex=true 时为正则表达式；xpath=true 时作为 XPath 1.0 表达式（大小写敏感，可命中单个或多个原始节点，如 Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]、Defs/ThingDef[defName=\"Knife\"]、Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]）。必填。")] string query,
         [Description("是否将 query 作为正则表达式匹配。默认 false；xpath=true 时忽略。")] bool regex = false,
         [Description("是否把 query 作为 XPath 1.0 表达式直接在统一 Defs 文档上检索原始节点。默认 false；true 时忽略 regex/type，mod 过滤器仍生效。")] bool xpath = false,

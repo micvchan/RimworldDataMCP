@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class SearchDefsTool
 {
     [McpServerTool(Name = "search_defs"), Description("在 Def 数据库中按 defName 或翻译后 label/description 搜索有效 Def（regex=true 时按正则匹配 defName/label/description），可按 type（Def 类型）与 mod（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（language 参数指定）。xpath=true 时改为把 query 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def，忽略 regex/type/language，mod过滤器仍生效，响应附 matchedTemplateCount（xpath 命中的模板标识符数；有效 Def 在 results 返回，仅命中模板时 results 为空，可据此确认）。")]
-    public static string SearchDefs(
+    public static CallToolResult SearchDefs(
         [Description("搜索词：defName、翻译后 label 或 description 的子串/前缀/精确（大小写不敏感）；regex=true 时为正则表达式；xpath=true 时作为 XPath 1.0 表达式（大小写敏感，可命中单个或多个 Def，如 Defs/ThingDef[defName=\"X\" or defName=\"Y\"]、Defs/ThingDef[statBases/MoveSpeed > 5]）。必填。")] string query,
         [Description("是否将 query 作为正则表达式匹配。默认 false；xpath=true 时忽略。")] bool regex = false,
         [Description("是否把 query 作为 XPath 1.0 表达式直接在统一 Defs 文档上检索 Def（大小写敏感，可命中单个或多个 Def）。默认 false；true 时忽略 regex/type/language，mod 过滤器仍生效。")] bool xpath = false,

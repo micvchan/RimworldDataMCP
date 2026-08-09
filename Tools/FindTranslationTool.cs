@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class FindTranslationTool
 {
     [McpServerTool(Name = "find_translation"), Description("按字符串查询翻译所在文件：在指定语言（默认激活语言）中搜索 Keyed 键值对翻译（defInjected=false，默认）或 DefInjected 注入翻译（defInjected=true），支持正则（regex=true）。Keyed 匹配 key/value，DefInjected 匹配 defName/field/value，按匹配度降序返回前 limit 条；每条含所在文件 filePath、行号 line、来源 mod 与 matchScore。")]
-    public static string FindTranslation(
+    public static CallToolResult FindTranslation(
         [Description("搜索词：Keyed 时匹配 key 或 value，DefInjected（defInjected=true）时匹配 defName/field/value（子串/前缀/精确，大小写不敏感）；regex=true 时为正则表达式。必填。")] string query,
         [Description("是否搜索 DefInjected 注入翻译：true 时匹配 defName/field/value；false（默认）搜索 Keyed 键值对翻译（key/value）。")] bool defInjected = false,
         [Description("是否将 query 作为正则表达式匹配。默认 false。")] bool regex = false,

@@ -71,12 +71,12 @@ public class ToolsTests : IDisposable
     public void ListMods_Default_OnlyActivePackageIds()
     {
         var json = ListModsTool.ListMods();
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
         Assert.True(doc.RootElement.TryGetProperty("durationMs", out var durationMs));
         Assert.True(durationMs.GetDouble() >= 0, "响应应返回消耗毫秒数 durationMs");
-        var data = doc.RootElement.GetProperty("data");
+        var data = doc.RootElement;
         Assert.True(data.GetProperty("activeOnly").GetBoolean());
 
         var mods = data.GetProperty("mods").EnumerateArray().Select(e => e.GetString()).ToList();
@@ -88,9 +88,9 @@ public class ToolsTests : IDisposable
     public void ListMods_IncludeInactive_ShowsAllPackageIds()
     {
         var json = ListModsTool.ListMods(includeInactive: true);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        var data = doc.RootElement.GetProperty("data");
+        var data = doc.RootElement;
         Assert.False(data.GetProperty("activeOnly").GetBoolean());
         var mods = data.GetProperty("mods").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Equal(2, mods.Count);
@@ -101,9 +101,9 @@ public class ToolsTests : IDisposable
     public void ListMods_Verbose_ShowsFullData()
     {
         var json = ListModsTool.ListMods(includeInactive: true, verbose: true);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        var data = doc.RootElement.GetProperty("data");
+        var data = doc.RootElement;
         var mods = data.GetProperty("mods");
         Assert.Equal(2, mods.GetArrayLength());
 
@@ -145,8 +145,8 @@ public class ToolsTests : IDisposable
         try
         {
             var json = ListModsTool.ListMods();
-            using var doc = JsonDocument.Parse(json);
-            var data = doc.RootElement.GetProperty("data");
+            using var doc = ToolDoc.Parse(json);
+            var data = doc.RootElement;
             Assert.False(data.GetProperty("activeOnly").GetBoolean());
             Assert.False(data.GetProperty("activeModsKnown").GetBoolean());
             Assert.Equal(2, data.GetProperty("mods").GetArrayLength());
@@ -182,8 +182,8 @@ public class ToolsTests : IDisposable
         try
         {
             var json = GetGameInfoTool.GetGameInfo();
-            using var doc = JsonDocument.Parse(json);
-            var data = doc.RootElement.GetProperty("data");
+            using var doc = ToolDoc.Parse(json);
+            var data = doc.RootElement;
             var userData = data.GetProperty("userData");
             Assert.Equal(userDataDir, userData.GetProperty("userDataDir").GetString());
             Assert.Equal(Path.Combine(userDataDir, "Config"), userData.GetProperty("configDir").GetString());
@@ -220,8 +220,8 @@ public class ToolsTests : IDisposable
         try
         {
             var json = GetGameInfoTool.GetGameInfo();
-            using var doc = JsonDocument.Parse(json);
-            var data = doc.RootElement.GetProperty("data");
+            using var doc = ToolDoc.Parse(json);
+            var data = doc.RootElement;
             var userData = data.GetProperty("userData");
             Assert.False(userData.GetProperty("userDataExists").GetBoolean());
             Assert.False(userData.GetProperty("modsConfigExists").GetBoolean());
@@ -236,9 +236,9 @@ public class ToolsTests : IDisposable
     public void SearchMods_ReturnsRankedResults()
     {
         var json = SearchModsTool.SearchMods("Author");
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        var data = doc.RootElement.GetProperty("data");
+        var data = doc.RootElement;
         Assert.Equal(2, data.GetProperty("totalMatches").GetInt32());
         Assert.Equal(2, data.GetProperty("count").GetInt32());
 
@@ -252,20 +252,20 @@ public class ToolsTests : IDisposable
     public void SearchMods_InvalidRegex_ReturnsStructuredError()
     {
         var json = SearchModsTool.SearchMods("[", regex: true);
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
         var root = doc.RootElement;
-        Assert.Equal("error", root.GetProperty("status").GetString());
-        Assert.Equal("invalid_regex", root.GetProperty("error").GetProperty("code").GetString());
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("invalid_regex", root.GetProperty("code").GetString());
     }
 
     [Fact]
     public void GetGameInfo_IncludesGameVersion()
     {
         var json = GetGameInfoTool.GetGameInfo();
-        using var doc = JsonDocument.Parse(json);
+        using var doc = ToolDoc.Parse(json);
 
-        var data = doc.RootElement.GetProperty("data");
+        var data = doc.RootElement;
         var version = data.GetProperty("gameVersion");
         Assert.Equal("1.5.4104", version.GetProperty("versionString").GetString());
         Assert.Equal("1.5", version.GetProperty("versionStringWithoutBuild").GetString());
@@ -305,9 +305,9 @@ public class ToolsTests : IDisposable
         {
             // 默认：按当前版本 1.5 解析 → 1.5 + Common + root，排除 1.6。
             var json = GetModInfoTool.GetModInfo("ModC");
-            using var doc = JsonDocument.Parse(json);
-            Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-            var data = doc.RootElement.GetProperty("data");
+            using var doc = ToolDoc.Parse(json);
+            // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+            var data = doc.RootElement;
             Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
             Assert.Equal("1.5.4104", data.GetProperty("gameVersion").GetProperty("versionString").GetString());
             Assert.Equal(3, data.GetProperty("count").GetInt32());
@@ -317,8 +317,8 @@ public class ToolsTests : IDisposable
 
             // groupByVersion=true → 按加载目录分组（优先级：版本目录 > Common > 根目录）。
             var grouped = GetModInfoTool.GetModInfo("ModC", groupByVersion: true);
-            using var gdoc = JsonDocument.Parse(grouped);
-            var gdata = gdoc.RootElement.GetProperty("data");
+            using var gdoc = ToolDoc.Parse(grouped);
+            var gdata = gdoc.RootElement;
             var folders = gdata.GetProperty("groups").EnumerateArray()
                 .Select(e => e.GetProperty("folder").GetString()).ToList();
             Assert.Equal(new[] { "1.5", "Common", "root" }, folders);
@@ -327,8 +327,8 @@ public class ToolsTests : IDisposable
 
             // 显式指定版本 1.6 → 1.6 + Common + root，排除 1.5。
             var explicitJson = GetModInfoTool.GetModInfo("ModC", version: "1.6");
-            using var edoc = JsonDocument.Parse(explicitJson);
-            var edata = edoc.RootElement.GetProperty("data");
+            using var edoc = ToolDoc.Parse(explicitJson);
+            var edata = edoc.RootElement;
             Assert.Equal("1.6", edata.GetProperty("resolvedVersion").GetString());
             Assert.Equal(3, edata.GetProperty("count").GetInt32());
             var explicitNames = edata.GetProperty("assemblies").EnumerateArray()
@@ -337,9 +337,9 @@ public class ToolsTests : IDisposable
 
             // 非法版本 → invalid_version。
             var invalid = GetModInfoTool.GetModInfo("ModC", version: "abc");
-            using var idoc = JsonDocument.Parse(invalid);
-            Assert.Equal("error", idoc.RootElement.GetProperty("status").GetString());
-            Assert.Equal("invalid_version", idoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+            using var idoc = ToolDoc.Parse(invalid);
+            // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+            Assert.Equal("invalid_version", idoc.RootElement.GetProperty("code").GetString());
         }
         finally
         {
@@ -386,8 +386,8 @@ public class ToolsTests : IDisposable
         {
             // loadFolders 配置优先：只加载 OneFive，忽略自动版本目录与根目录。
             var json = GetModInfoTool.GetModInfo("ModLF", groupByVersion: true);
-            using var doc = JsonDocument.Parse(json);
-            var data = doc.RootElement.GetProperty("data");
+            using var doc = ToolDoc.Parse(json);
+            var data = doc.RootElement;
             Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
             Assert.Equal(1, data.GetProperty("count").GetInt32());
             var folders = data.GetProperty("groups").EnumerateArray()
@@ -422,9 +422,9 @@ public class ToolsTests : IDisposable
 
         // 单 Def 命中（无 Name 属性，非模板）→ 模板计数为 0。
         var json = SearchDefsTool.SearchDefs(query: """Defs/ThingDef[defName="Weapon_Knife"]""", xpath: true);
-        using var doc = JsonDocument.Parse(json);
-        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
-        var data = doc.RootElement.GetProperty("data");
+        using var doc = ToolDoc.Parse(json);
+        // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+        var data = doc.RootElement;
         Assert.Equal(0, data.GetProperty("matchedTemplateCount").GetInt32());
         Assert.Equal(1, data.GetProperty("count").GetInt32());
         Assert.Equal(1, data.GetProperty("totalMatches").GetInt32());
@@ -432,8 +432,8 @@ public class ToolsTests : IDisposable
 
         // 条件命中多 Def。
         var multi = SearchDefsTool.SearchDefs(query: "Defs/ThingDef[statBases/MoveSpeed > 5]", xpath: true);
-        using var mdoc = JsonDocument.Parse(multi);
-        var mdata = mdoc.RootElement.GetProperty("data");
+        using var mdoc = ToolDoc.Parse(multi);
+        var mdata = mdoc.RootElement;
         Assert.Equal(2, mdata.GetProperty("totalMatches").GetInt32());
         var names = mdata.GetProperty("results").EnumerateArray()
             .Select(e => e.GetProperty("defName").GetString()).ToList();
@@ -447,15 +447,15 @@ public class ToolsTests : IDisposable
 
         // 未知 mod → mod_not_found。
         var badMod = SearchDefsTool.SearchDefs(query: "Defs/ThingDef", xpath: true, mod: "No.Such.Mod");
-        using var bdoc = JsonDocument.Parse(badMod);
-        Assert.Equal("error", bdoc.RootElement.GetProperty("status").GetString());
-        Assert.Equal("mod_not_found", bdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var bdoc = ToolDoc.Parse(badMod);
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("mod_not_found", bdoc.RootElement.GetProperty("code").GetString());
 
         // 无效 xpath → invalid_xpath。
         var badXpath = SearchDefsTool.SearchDefs(query: "Defs/ThingDef[", xpath: true);
-        using var xdoc = JsonDocument.Parse(badXpath);
-        Assert.Equal("error", xdoc.RootElement.GetProperty("status").GetString());
-        Assert.Equal("invalid_xpath", xdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        using var xdoc = ToolDoc.Parse(badXpath);
+        // status 字段已移除：失败时正文 = { code, message, details, hints, durationMs }。
+        Assert.Equal("invalid_xpath", xdoc.RootElement.GetProperty("code").GetString());
     }
 
     [Fact]
@@ -500,16 +500,16 @@ public class ToolsTests : IDisposable
         {
             // list_mods 默认（激活模式）包含原版 Core。
             var listJson = ListModsTool.ListMods();
-            using var ldoc = JsonDocument.Parse(listJson);
-            var ldata = ldoc.RootElement.GetProperty("data");
+            using var ldoc = ToolDoc.Parse(listJson);
+            var ldata = ldoc.RootElement;
             var pkgIds = ldata.GetProperty("mods").EnumerateArray().Select(e => e.GetString()).ToList();
             Assert.Contains("ludeon.rimworld", pkgIds);
             Assert.Contains("Author.A", pkgIds);
 
             // verbose 模式：Core 的 source=Game、directoryName=Core、isActive=true。
             var verboseJson = ListModsTool.ListMods(includeInactive: true, verbose: true);
-            using var vdoc = JsonDocument.Parse(verboseJson);
-            var vdata = vdoc.RootElement.GetProperty("data");
+            using var vdoc = ToolDoc.Parse(verboseJson);
+            var vdata = vdoc.RootElement;
             var core = vdata.GetProperty("mods").EnumerateArray()
                 .Single(m => m.GetProperty("packageId").GetString() == "ludeon.rimworld");
             Assert.Equal("Game", core.GetProperty("source").GetString());
@@ -518,9 +518,9 @@ public class ToolsTests : IDisposable
 
             // get_mod_info：原版内容包直接返回特殊响应（kind=game_content_pack），程序集取自游戏 Managed 目录。
             var asmJson = GetModInfoTool.GetModInfo("Core");
-            using var adoc = JsonDocument.Parse(asmJson);
-            Assert.Equal("ok", adoc.RootElement.GetProperty("status").GetString());
-            var adata = adoc.RootElement.GetProperty("data");
+            using var adoc = ToolDoc.Parse(asmJson);
+            // status 字段已移除：成功/失败由 MCP 响应 isError 表达，正文 = data + durationMs。
+            var adata = adoc.RootElement;
             Assert.Equal("game_content_pack", adata.GetProperty("kind").GetString());
             Assert.Equal("Game", adata.GetProperty("mod").GetProperty("source").GetString());
             Assert.Equal(managedDir, adata.GetProperty("managedDir").GetString());

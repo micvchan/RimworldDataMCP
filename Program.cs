@@ -27,7 +27,7 @@ public partial class Program
     - 查询翻译：list_languages 查看可用/激活语言 → find_translation 按字符串定位翻译所在文件（Keyed 键值对或 DefInjected 注入翻译），或直接在 get_def_data(injectTranslation=true) / search_defs 中获得翻译文本。
 
     约定与注意：
-    - 所有工具响应均为 { status, data, durationMs }；错误响应 status="error" 并携带 errorCode（如 def_not_found / invalid_version / mod_not_found / invalid_xpath 等）与 hints，可据此修正参数或改用相关工具。
+    - 错误 code 如 def_not_found / invalid_version / mod_not_found / invalid_xpath 等，hints 可据此修正参数或改用相关工具。
     - 多数查询工具带 version 参数（默认 "current"，即游戏当前版本 major.minor，如 "1.6"），数据库按版本隔离。未显式初始化时查询工具会懒加载自动构建（首次较慢）；需要可控的构建时机或全量重建时先用 initialize_def_database。
     - search_defs / search_def_templates 的 xpath 模式把 query 当作 XPath 1.0 表达式，忽略 regex/type（search_defs 还忽略 language），mod 过滤仍生效。注意：统一 Defs 文档由继承前（原始）XML 构成，从模板继承的字段（如 category 继承自 BuildingBase）在原始 XML 中不存在、无法匹配，应查询原始字段（@ParentName、@Name、defName、label、statBases 等）。
     - get_def_template 的 name 与 defName 必须且只能传一个；同名模板跨 mod 可重复返回全部。
@@ -50,7 +50,7 @@ public partial class Program
         - Query translations: list_languages to see available/active languages → find_translation to locate the file containing a translation by string (Keyed key-value or DefInjected injected translations), or get translated text directly via get_def_data(injectTranslation=true) / search_defs.
 
         Conventions and notes:
-        - All tool responses use { status, data, durationMs }; error responses have status="error" and carry errorCode (e.g. def_not_found / invalid_version / mod_not_found / invalid_xpath etc.) and hints, which can be used to correct arguments or switch to a related tool.
+        - Error codes include def_not_found / invalid_version / mod_not_found / invalid_xpath etc., and hints can be used to correct arguments or switch to a related tool.
         - Most query tools take a version argument (default "current", i.e. the game's current version major.minor, e.g. "1.6"); the database is isolated per version. When not explicitly initialized, query tools build it automatically via lazy loading (slower on first use); use initialize_def_database first when you need a controlled build timing or a full rebuild.
         - In search_defs / search_def_templates, the xpath mode treats query as an XPath 1.0 expression and ignores regex/type (search_defs also ignores language); the mod filter still applies. Note: the unified Defs document is built from raw (pre-inheritance) XML, so fields inherited from templates (e.g. category inherited from BuildingBase) do not exist in the raw XML and cannot be matched; query raw fields such as @ParentName, @Name, defName, label, or statBases instead.
         - For get_def_template, exactly one of name and defName must be passed; same-named templates can repeat across mods and all of them are returned.

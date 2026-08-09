@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class GetDefDataTool
 {
     [McpServerTool(Name = "get_def_data"), Description("按 defName 查询 Def 数据：返回该 Def 继承合并后的完整 XML，及 parentName、parentChain（最根祖先在前）、inheritanceDepth、label、isAbstract、来源 mod；补丁统计：patchCount=defName 精确命中的补丁操作数，typeLevelPatchCount=类型级命中数；同一 defName 有多个来源时，另返回 definingSources；injectTranslation=true 时 xml 为注入翻译后的结果：语言按 language 指定（默认激活语言，缺翻译回退默认语言 English），响应附 translationLanguage 指明实际所用语言。查询模板请用 get_def_template。")]
-    public static string GetDefData(
+    public static CallToolResult GetDefData(
         [Description("要查询的 Def 的 defName（必填）。")] string? defName = null,
         [Description("可选的 Def 类型过滤（如 \"ThingDef\"，忽略大小写）：与命中的 Def 类型不匹配时视为未找到。")] string? type = null,
         [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null,

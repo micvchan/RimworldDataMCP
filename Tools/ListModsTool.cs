@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class ListModsTool
 {
     [McpServerTool, Description("列出 Rimworld 的 mod 及游戏本体内容包（原版 Core 与官方 DLC，source=Game）。默认只显示已激活条目的包名（packageId）；verbose=true 时返回完整数据（name、directoryName、source、path、workshopId、isActive、duplicates、gameDir、workshopDir）；includeInactive=true 时额外包含未激活的条目。")]
-    public static string ListMods(
+    public static CallToolResult ListMods(
         [Description("是否额外包含未激活的 mod。默认 false：仅列出已激活的 mod。")] bool includeInactive = false,
         [Description("是否返回完整数据（packageId、name、directoryName、source、path、workshopId、isActive、duplicates、gameDir、workshopDir 等）。默认 false：仅返回包名列表。")] bool verbose = false)
     {

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using RimworldDataServer.Services;
 
@@ -8,7 +9,7 @@ namespace RimworldDataServer;
 public static class ListDefsByTypeTool
 {
     [McpServerTool(Name = "list_defs_by_type"), Description("按 Def 类型（根元素名，忽略大小写，如 ThingDef）列出该类型全部有效 defName（忽略大小写排序），可按 mod（包名/目录名）过滤来源，支持 limit（0=全部，默认 0，最大 10000）与 offset 分页。类型不存在返回 type_not_found，mod 无效返回 mod_not_found。")]
-    public static string ListDefsByType(
+    public static CallToolResult ListDefsByType(
         [Description("Def 类型（根元素名，忽略大小写），如 \"ThingDef\"、\"RecipeDef\"。")] string type,
         [Description("可选的来源过滤：内容包的包名（packageId）或目录名（directoryName），如 \"ludeon.rimworld\"。")] string? mod = null,
         [Description("返回的最大条数（0=全部，默认 0，最大 10000）。")] int limit = 0,

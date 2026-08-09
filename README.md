@@ -71,8 +71,6 @@ If only one of `--game-dir` / `--workshop-dir` is specified, the other directory
 
 ## Tool Reference
 
-> All tool responses use the `{ status, data, durationMs }` structure: `durationMs` (float) is the number of milliseconds (with sub-millisecond precision) consumed by the tool call, and is included in both success (`status="ok"`) and error (`status="error"`) responses.
-
 ### Game and Mod Discovery
 
 #### `get_game_info`
