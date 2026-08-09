@@ -6,9 +6,14 @@
 
 1. 离线伪造目录冒烟（仅保留「需要修改文件」的测试）：
    构造临时伪造 Rimworld 目录（--user-data-dir 指向不存在的目录，使伪造游戏目录的
-   Config/ModsConfig.xml 成为唯一激活配置来源），执行增量冒烟——修改 ModA/Defs/Override.xml
-   后重启服务（复用同一缓存目录），验证 initialize_def_database 报告 updateMode=incremental
-   且变更生效。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
+   Config/ModsConfig.xml 成为唯一激活配置来源），执行三类文件级增量冒烟——
+   ①数据变动：修改 ModA/Defs/Override.xml 的 label；
+   ②增加数据：新增 ModA/Defs/NewWeapon.xml（新 def MeleeWeapon_Machete）；
+   ③减少数据：删除 NewWeapon.xml、再从 Core 的 ThingDefs_Weapons.xml 移除一个 def。
+   每次修改后重启服务（复用同一缓存目录），验证 initialize_def_database 报告
+   updateMode=incremental 且 changedFiles/addedFiles/removedFiles 分类正确、defCount 正确
+   变化，并验证各查询工具（get_def_data / search_defs 文本与 xpath / list_defs_by_type）
+   确实反映增量结果。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
    get_mod_assemblies / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
 
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
@@ -342,67 +347,223 @@ def mcp_handshake(client: McpClient) -> None:
 
 
 def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_data_dir: Path) -> None:
-    """离线增量冒烟（需修改文件的测试）。
+    """离线增量冒烟（需修改文件的测试：数据变动 / 增加数据 / 减少数据）。
 
     真实环境冒烟为只读、不修改任何真实游戏/mod/配置文件，无法覆盖增量路径；此处用伪造
-    目录完成「首次 full 构建 → 修改 ModA/Defs/Override.xml → 重启服务（复用缓存目录）→
-    incremental」的完整流程，验证 initialize_def_database 报告 updateMode=incremental 且
-    changedFiles 含 Override.xml，增量结果确实生效，且增量后指纹更新（再次 initialize=cache-hit）。
+    目录完成「首次 full 构建 → 依次做 数据变动（改 label）/ 增加数据（新增 def 文件）/
+    减少数据（删除 def 文件、改动文件移除 def）→ 每次修改后重启服务（复用缓存目录）→
+    incremental」的完整流程，验证 initialize_def_database 报告 updateMode=incremental、
+    changedFiles/addedFiles/removedFiles 分类正确、defCount 正确变化，且 get_def_data /
+    search_defs（文本与 xpath）/ list_defs_by_type 确实反映增量结果；最后再次
+    initialize=cache-hit 验证增量后指纹已更新。
     """
-    print("--- 离线增量冒烟（需修改文件的测试）---")
+    print("--- 离线增量冒烟（需修改文件的测试：数据变动 / 增加数据 / 减少数据）---")
     override = mock.game_dir / "Mods" / "ModA" / "Defs" / "Override.xml"
-    old_text = override.read_text(encoding="utf-8")
+    new_weapon = mock.game_dir / "Mods" / "ModA" / "Defs" / "NewWeapon.xml"
+    core_weapons = mock.game_dir / "Data" / "Core" / "Defs" / "ThingDefs_Weapons.xml"
+    old_override_text = override.read_text(encoding="utf-8")
+    core_weapons_text = core_weapons.read_text(encoding="utf-8")
+    sword_block = (
+        '  <ThingDef ParentName="BaseMeleeWeapon">\n'
+        '    <defName>MeleeWeapon_Sword</defName>\n'
+        "    <label>sword</label>\n"
+        "    <statBases>\n"
+        "      <MoveSpeed>4</MoveSpeed>\n"
+        "    </statBases>\n"
+        "  </ThingDef>\n"
+    )
+    new_weapon_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<Defs>\n"
+        '  <ThingDef ParentName="BaseMeleeWeapon">\n'
+        "    <defName>MeleeWeapon_Machete</defName>\n"
+        "    <label>machete</label>\n"
+        "  </ThingDef>\n"
+        "</Defs>\n"
+    )
+    KNIFE = "MeleeWeapon_Knife"
+    SWORD = "MeleeWeapon_Sword"
+    MACHETE = "MeleeWeapon_Machete"
 
     def start() -> tuple[subprocess.Popen, list[str]]:
         return start_server(exe, mock.game_dir, mock.workshop_dir, cache_dir, user_data_dir)
 
     proc = None
     stderr_lines: list[str] = []
-    try:
-        # 1) 首次启动：全量构建，写入缓存指纹（后续增量 diff 的基线）。
+
+    def with_session(actions) -> dict:
+        """启动服务器 → 握手 → 执行 actions(client)；会话结束终止进程并返回 actions 结果。"""
+        nonlocal proc, stderr_lines
         proc, stderr_lines = start()
         client = McpClient(proc)
         mcp_handshake(client)
-        payload = call_tool(client, "initialize_def_database")
-        check(payload["status"] == "ok", "基线初始化应成功")
-        check(payload["data"]["updateMode"] == "full", f"首次初始化应为 full，实际: {payload['data']['updateMode']}")
-        print(f"[ok] 基线全量构建（full，写入缓存指纹）db={format_bytes(payload['data'].get('databaseSizeBytes'))}")
-        proc.terminate()
         try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        proc = None
+            return actions(client)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            proc = None
 
-        # 2) 修改文件（label），文件长度与 mtime 变化 → 触发文件级指纹 diff。
-        override.write_text(old_text.replace("knife mk2", "knife mk3"), encoding="utf-8")
+    try:
+        # 1) 基线：首次全量构建（full），写入缓存指纹（后续增量 diff 的基线）。
+        def baseline(client) -> int:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "基线初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "full", f"首次初始化应为 full，实际: {data['updateMode']}")
+            check(data["defCount"] > 0, "基线 defCount 应大于 0")
+            print(f"[ok] 基线全量构建（full）defCount={data['defCount']} "
+                  f"db={format_bytes(data.get('databaseSizeBytes'))}")
+            return data["defCount"]
 
-        # 3) 重启服务（复用同一缓存目录）：应报告 incremental。
-        proc, stderr_lines = start()
-        client = McpClient(proc)
-        mcp_handshake(client)
-        payload = call_tool(client, "initialize_def_database")
-        check(payload["status"] == "ok", "增量初始化应成功")
-        data = payload["data"]
-        check(data["updateMode"] == "incremental", f"修改 XML 后应为 incremental，实际: {data['updateMode']}")
-        check(
-            data["changedFiles"] and any(f.endswith("Override.xml") for f in data["changedFiles"]),
-            f"changedFiles 应含 Override.xml 相对路径，实际: {data['changedFiles']}",
-        )
-        print(f"[ok] initialize_def_database（incremental，changedFiles={data['changedFiles']}）"
-              f" db={format_bytes(data.get('databaseSizeBytes'))}")
+        base_def_count = with_session(baseline)
 
-        # 4) 增量确实生效：有效 Def 的 label 更新为 knife mk3。
-        payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
-        data = payload["data"]
-        check(data["label"] == "knife mk3", f"增量后 label 应为 knife mk3，实际: {data['label']!r}")
-        print("[ok] 增量更新已生效（get_def_data label=knife mk3）")
+        # 2) 数据变动（Changed）：修改 ModA/Defs/Override.xml 的 label。
+        # 文件长度不变（knife mk2 → knife mk3 同为 9 字符），仅 mtime 变化 → 触发文件级指纹 diff。
+        override.write_text(old_override_text.replace("knife mk2", "knife mk3"), encoding="utf-8")
 
-        # 5) 增量后指纹应已更新：再次初始化应为 cache-hit。
-        payload = call_tool(client, "initialize_def_database")
-        data = payload["data"]
-        check(data["updateMode"] == "cache-hit", f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
-        print(f"[ok] 增量后指纹更新（再次 initialize=cache-hit）db={format_bytes(data.get('databaseSizeBytes'))}")
+        def changed(client) -> None:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "增量初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "incremental",
+                  f"修改 XML 后应为 incremental，实际: {data['updateMode']}")
+            check(any(f.endswith("Override.xml") for f in data["changedFiles"] or []),
+                  f"changedFiles 应含 Override.xml 相对路径，实际: {data['changedFiles']}")
+            check(not data.get("addedFiles") and not data.get("removedFiles"),
+                  f"纯修改不应有 added/removedFiles，实际 added={data.get('addedFiles')} removed={data.get('removedFiles')}")
+            check(data["defCount"] == base_def_count,
+                  f"纯 label 修改不应改变 defCount（基线 {base_def_count} vs {data['defCount']}）")
+            print(f"[ok] 数据变动（Changed）：updateMode=incremental changedFiles={data['changedFiles']} "
+                  f"defCount={data['defCount']}（与基线一致）")
+
+            # 增量生效：get_def_data / search_defs（文本 + xpath）均反映新 label。
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            check(d["label"] == "knife mk3", f"增量后 label 应为 knife mk3，实际: {d['label']!r}")
+            s = call_tool(client, "search_defs", {"query": "knife mk3"})["data"]
+            check(s["totalMatches"] >= 1 and any(r["defName"] == KNIFE for r in s["results"]),
+                  f"search_defs 应命中新 label（knife mk3），实际 total={s['totalMatches']}")
+            x = call_tool(client, "search_defs",
+                          {"query": f'Defs/ThingDef[defName="{KNIFE}"]', "xpath": True})["data"]
+            check(x["totalMatches"] == 1 and x["results"][0]["label"] == "knife mk3",
+                  f"xpath 应命中 1 个且 label=knife mk3，实际 total={x['totalMatches']} "
+                  f"label={x['results'][0]['label']!r}")
+            print("[ok] 数据变动已生效：get_def_data / search_defs（文本+xpath）均返回 knife mk3")
+
+        with_session(changed)
+
+        # 3) 增加数据（Added）：新增 ModA/Defs/NewWeapon.xml（新 def MeleeWeapon_Machete）。
+        new_weapon.write_text(new_weapon_xml, encoding="utf-8")
+
+        def added(client) -> None:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "增量初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "incremental",
+                  f"新增文件后应为 incremental，实际: {data['updateMode']}")
+            check(any(f.endswith("NewWeapon.xml") for f in data["addedFiles"] or []),
+                  f"addedFiles 应含 NewWeapon.xml，实际: {data['addedFiles']}")
+            check(not data.get("changedFiles") and not data.get("removedFiles"),
+                  f"纯新增不应有 changed/removedFiles，实际 changed={data.get('changedFiles')} removed={data.get('removedFiles')}")
+            check(data["defCount"] == base_def_count + 1,
+                  f"新增 1 个 def 后 defCount 应为 {base_def_count + 1}，实际: {data['defCount']}")
+            print(f"[ok] 增加数据（Added）：updateMode=incremental addedFiles={data['addedFiles']} "
+                  f"defCount={data['defCount']}（基线 +1）")
+
+            # 新 def 可查询：get_def_data（含继承合并）/ search_defs / xpath / list_defs_by_type。
+            d = call_tool(client, "get_def_data", {"defName": MACHETE})["data"]
+            check(d["type"] == "ThingDef" and d["label"] == "machete"
+                  and d["parentName"] == "BaseMeleeWeapon" and d["inheritanceDepth"] == 1,
+                  f"新 def 应完整解析（ThingDef/machete/BaseMeleeWeapon/depth=1），实际: "
+                  f"type={d['type']} label={d['label']!r} parent={d['parentName']} depth={d['inheritanceDepth']}")
+            check(d["mod"]["packageId"] == "Author.A", f"新 def 应来自 ModA，实际: {d['mod']['packageId']}")
+            s = call_tool(client, "search_defs", {"query": "machete"})["data"]
+            check(any(r["defName"] == MACHETE for r in s["results"]),
+                  f"search_defs 应命中新 def，实际 total={s['totalMatches']}")
+            x = call_tool(client, "search_defs",
+                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})["data"]
+            check(x["totalMatches"] == 1, f"xpath 应命中新 def 1 个，实际: {x['totalMatches']}")
+            l = call_tool(client, "list_defs_by_type", {"type": "ThingDef", "limit": 0})["data"]
+            check(MACHETE in l["defNames"],
+                  "list_defs_by_type(ThingDef) 应含新 def MeleeWeapon_Machete")
+            print("[ok] 增加数据已生效：get_def_data / search_defs / xpath / list_defs_by_type 均可见新 def")
+
+        with_session(added)
+
+        # 4) 减少数据（Removed 文件）：删除新增的 NewWeapon.xml。
+        new_weapon.unlink()
+
+        def removed_file(client) -> None:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "增量初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "incremental",
+                  f"删除文件后应为 incremental，实际: {data['updateMode']}")
+            check(any(f.endswith("NewWeapon.xml") for f in data["removedFiles"] or []),
+                  f"removedFiles 应含 NewWeapon.xml，实际: {data['removedFiles']}")
+            check(not data.get("changedFiles") and not data.get("addedFiles"),
+                  f"纯删除不应有 changed/addedFiles，实际 changed={data.get('changedFiles')} added={data.get('addedFiles')}")
+            check(data["defCount"] == base_def_count,
+                  f"删除 1 个 def 后 defCount 应回到基线 {base_def_count}，实际: {data['defCount']}")
+            print(f"[ok] 减少数据（Removed 文件）：updateMode=incremental removedFiles={data['removedFiles']} "
+                  f"defCount={data['defCount']}（回到基线）")
+
+            # 被删 def 应不可查询：get_def_data → def_not_found；search_defs / xpath 0 命中；既有 def 不受影响。
+            e = call_tool(client, "get_def_data", {"defName": MACHETE})
+            check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
+                  f"删除后 get_def_data 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
+            s = call_tool(client, "search_defs", {"query": "machete"})["data"]
+            check(s["totalMatches"] == 0, f"删除后 search_defs(machete) 应 0 命中，实际: {s['totalMatches']}")
+            x = call_tool(client, "search_defs",
+                          {"query": f'Defs/ThingDef[defName="{MACHETE}"]', "xpath": True})["data"]
+            check(x["totalMatches"] == 0, f"删除后 xpath 应 0 命中，实际: {x['totalMatches']}")
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            check(d["label"] == "knife mk3", f"删除后 Knife 应保持 knife mk3，实际: {d['label']!r}")
+            print("[ok] 减少数据已生效：get_def_data → def_not_found、search_defs/xpath 0 命中、既有 def 不受影响")
+
+        with_session(removed_file)
+
+        # 5) 减少数据（Changed 文件移除 def）：重写 Core 的 ThingDefs_Weapons.xml，移除 MeleeWeapon_Sword。
+        core_weapons.write_text(core_weapons_text.replace(sword_block, ""), encoding="utf-8")
+
+        def removed_within_file(client) -> None:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "增量初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "incremental",
+                  f"改动文件移除 def 后应为 incremental，实际: {data['updateMode']}")
+            check(any(f.endswith("ThingDefs_Weapons.xml") for f in data["changedFiles"] or []),
+                  f"changedFiles 应含 ThingDefs_Weapons.xml，实际: {data['changedFiles']}")
+            check(data["defCount"] == base_def_count - 1,
+                  f"移除 1 个 def 后 defCount 应为 {base_def_count - 1}，实际: {data['defCount']}")
+            print(f"[ok] 减少数据（Changed 文件移除 def）：updateMode=incremental "
+                  f"changedFiles={data['changedFiles']} defCount={data['defCount']}（基线 -1）")
+
+            e = call_tool(client, "get_def_data", {"defName": SWORD})
+            check(e["status"] == "error" and e["error"]["code"] == "def_not_found",
+                  f"移除后 get_def_data(Sword) 应返回 def_not_found，实际: {e.get('error', {}).get('code')}")
+            d = call_tool(client, "get_def_data", {"defName": KNIFE})["data"]
+            check(d["label"] == "knife mk3", f"移除 Sword 后 Knife 应保持 knife mk3，实际: {d['label']!r}")
+            print("[ok] 文件内移除 def 已生效：Sword → def_not_found、Knife 不受影响")
+
+        with_session(removed_within_file)
+
+        # 6) 全部增量后指纹应已更新：再次初始化应为 cache-hit。
+        def cache_hit(client) -> None:
+            payload = call_tool(client, "initialize_def_database")
+            check(payload["status"] == "ok", "再次初始化应成功")
+            data = payload["data"]
+            check(data["updateMode"] == "cache-hit",
+                  f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
+            check(data["defCount"] == base_def_count - 1,
+                  f"cache-hit 后 defCount 应与步骤 5 一致（{base_def_count - 1}），实际: {data['defCount']}")
+            print(f"[ok] 增量后指纹更新（再次 initialize=cache-hit）defCount={data['defCount']} "
+                  f"db={format_bytes(data.get('databaseSizeBytes'))}")
+
+        with_session(cache_hit)
     except CheckFailed:
         if stderr_lines:
             print("--- 增量冒烟服务器 stderr ---", file=sys.stderr)

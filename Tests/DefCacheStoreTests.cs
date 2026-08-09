@@ -689,4 +689,224 @@ public class DefCacheStoreTests : IDisposable
         Assert.Equal(1, s2.Initialize().DefCount);
         Assert.Throws<ToolErrorException>(() => s2.GetDefByDefName("Weapon_Dagger"));
     }
+
+    // ------------------------------------------------------------------
+    // 增量更新边缘情况
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// 文件级增量 + 内容包顺序同时变化：ApplyFileChanges 与 UpdateContentPacksAndMeta 都要执行
+    /// （Initialize 文件级分支尾部 packOrderChanged 时补写内容包/元数据）。
+    /// </summary>
+    [Fact]
+    public void FileChangeAndPackOrderChange_CombinedIncremental()
+    {
+        using var env = new TestEnv();
+        var (_, modA) = WriteStandardLayout(env.Temp, env.GameDir); // 初始 Core=0, ModA=1 → ModA 生效
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize();
+        Assert.Equal("Author.ModA", service.GetDefByDefName("Weapon_Knife").Pack.PackageId);
+
+        // 同时发生：ModA 文件内容变化（新增 Def）+ ModsConfig 顺序交换（Core 后加载生效）。
+        RewriteFile(Path.Combine(modA, "Defs", "Things.xml"),
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Mod Knife v2</label></ThingDef><ThingDef><defName>Weapon_Dagger</defName><label>Dagger</label></ThingDef></Defs>""");
+        WriteModsConfig(env.Temp, env.GameDir, "Author.ModA", "ludeon.rimworld"); // ModA=0, Core=1
+
+        var state = service.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        // 文件级产物：changed 文件被重解析。
+        Assert.Equal(new[] { "Defs/Things.xml" }, state.ChangedFiles);
+        Assert.Empty(state.AddedFiles ?? new List<string>());
+        Assert.Empty(state.RemovedFiles ?? new List<string>());
+        Assert.Equal(new[] { "Defs/Things.xml" }, service.LastParsedFiles);
+        // 内容包顺序变化产物：新顺序已持久化并生效。
+        Assert.Equal(
+            new[] { "Author.ModA", "ludeon.rimworld" },
+            service.GetDatabase().ContentPacks.Select(p => p.PackageId).ToArray());
+        // 顺序交换 → Weapon_Knife 生效来源回退到 Core；文件变化 → 新增 Def 可见。
+        Assert.Equal("ludeon.rimworld", service.GetDefByDefName("Weapon_Knife").Pack.PackageId);
+        Assert.Equal("Core Knife", service.GetDefByDefName("Weapon_Knife").Label);
+        Assert.Equal("Author.ModA", service.GetDefByDefName("Weapon_Dagger").Pack.PackageId);
+        Assert.Equal("Dagger", service.GetDefByDefName("Weapon_Dagger").Label);
+
+        // 顺序已持久化：再次初始化 → cache-hit。
+        Assert.Equal("cache-hit", service.Initialize().UpdateMode);
+    }
+
+    /// <summary>
+    /// 模板变化走内存复用增量路径（reusedPrevDb）时，须失效全部 Resolved 缓存
+    /// （未变文件中的 Def 是共享实例，其 Resolved 若未清空会返回旧继承结果）。
+    /// </summary>
+    [Fact]
+    public void TemplateChange_MemoryReuse_ResolvedXmlRefreshed()
+    {
+        using var env = new TestEnv();
+        var core = WriteGamePack(env.Temp, env.GameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(env.Temp, core, "Defs/Base.xml",
+            """<Defs><ThingDef Name="BaseT"><label>Base Label</label></ThingDef></Defs>""");
+        var modA = WriteMod(env.Temp, Path.Combine(env.GameDir, "Mods"), "ModA", "Author.ModA", "Mod A");
+        WriteXml(env.Temp, modA, "Defs/Templates.xml",
+            """<Defs><ThingDef Name="MidT"><label>Mid Label</label></ThingDef></Defs>""");
+        // ChildDef 在独立（不变化）的文件中：增量重建时是共享实例，继承链挂在 MidT 上。
+        WriteXml(env.Temp, modA, "Defs/Child.xml",
+            """<Defs><ThingDef ParentName="MidT"><defName>ChildDef</defName></ThingDef></Defs>""");
+        WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld", "Author.ModA");
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize();
+
+        var before = service.GetDefByDefName("ChildDef");
+        var beforeXml = service.GetResolvedXml(before)!.ToString();
+        Assert.Contains("Mid Label", beforeXml);
+
+        // 修改模板：MidT 增加 ParentName="BaseT" 且去掉自身 label。
+        RewriteFile(Path.Combine(modA, "Defs", "Templates.xml"),
+            """<Defs><ThingDef Name="MidT" ParentName="BaseT"/></Defs>""");
+
+        var state = service.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        Assert.Equal(new[] { "Defs/Templates.xml" }, state.ChangedFiles);
+        Assert.Equal(new[] { "Defs/Templates.xml" }, service.LastParsedFiles);
+
+        // 共享 DefRecord 的 Resolved 缓存已失效：同一实例重新解析出新的继承结果。
+        var afterXml = service.GetResolvedXml(before)!.ToString();
+        Assert.DoesNotContain("Mid Label", afterXml);
+        Assert.Contains("Base Label", afterXml);
+        Assert.Equal(new[] { "BaseT", "MidT" }, service.GetDefByDefName("ChildDef").ParentChain);
+        Assert.Equal("Base Label", service.GetDefByDefName("ChildDef").Label);
+        // Child.xml 未变，仍是同一 DefRecord 实例（内存复用）。
+        Assert.Same(before, service.GetDefByDefName("ChildDef"));
+    }
+
+    /// <summary>
+    /// 纯删除（removed-only）增量：删除唯一来源文件 → Def 消失、补丁关联失效；
+    /// 无 changed/added 时 LastParsedFiles 为空列表（非 null）；重新添加后 Def 与补丁关联恢复。
+    /// </summary>
+    [Fact]
+    public void RemoveOnlySourceFile_DefDisappears_LastParsedFilesEmpty()
+    {
+        using var env = new TestEnv();
+        var core = WriteGamePack(env.Temp, env.GameDir, "Core", "ludeon.rimworld", "Core");
+        var thingsPath = WriteXml(env.Temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
+        var modP = WriteMod(env.Temp, Path.Combine(env.GameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        WriteXml(env.Temp, modP, "Patches/All.xml",
+            """<Patch><Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[defName="Weapon_Knife"]/label</xPath><value>x</value></Operation></Patch>""");
+        WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld", "Author.Patch");
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize();
+        Assert.NotNull(service.GetDefByDefName("Weapon_Knife"));
+        Assert.Equal(1, service.GetPatchesForDef("Weapon_Knife").DefNameLevelCount);
+
+        // 删除唯一来源文件 → def 消失；纯删除无解析文件 → LastParsedFiles 为空列表（非 null）。
+        File.Delete(thingsPath);
+        var state = service.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        Assert.Equal(new[] { "Defs/Things.xml" }, state.RemovedFiles);
+        Assert.Empty(state.ChangedFiles ?? new List<string>());
+        Assert.Empty(state.AddedFiles ?? new List<string>());
+        Assert.Empty(service.LastParsedFiles!); // 纯删除：空列表（非 null），区别于索引级更新的 null
+        Assert.Throws<ToolErrorException>(() => service.GetDefByDefName("Weapon_Knife"));
+        Assert.Throws<ToolErrorException>(() => service.GetPatchesForDef("Weapon_Knife"));
+        Assert.False(service.GetDatabase().DefsByDefName.ContainsKey("Weapon_Knife"));
+
+        // 重新添加 → def 恢复，补丁关联（定向重算）恢复。
+        WriteXml(env.Temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
+        var state2 = service.Initialize();
+        Assert.Equal("incremental", state2.UpdateMode);
+        Assert.Equal(new[] { "Defs/Things.xml" }, state2.AddedFiles);
+        Assert.Empty(state2.ChangedFiles ?? new List<string>());
+        Assert.Empty(state2.RemovedFiles ?? new List<string>());
+        Assert.Equal("Knife", service.GetDefByDefName("Weapon_Knife").Label);
+        Assert.Equal(1, service.GetPatchesForDef("Weapon_Knife").DefNameLevelCount);
+
+        // 最终状态 → cache-hit。
+        Assert.Equal("cache-hit", service.Initialize().UpdateMode);
+    }
+
+    /// <summary>
+    /// 激活顺序变化但文件未变（ModsConfig 引用了未安装 mod）→ 走索引级更新（不解析 XML），
+    /// 与内容包顺序变化的索引级更新为同一分支但由 activeOrderChanged 触发。
+    /// </summary>
+    [Fact]
+    public void ActiveOrderChangeWithoutFileChange_IndexLevelUpdate()
+    {
+        using var env = new TestEnv();
+        WriteStandardLayout(env.Temp, env.GameDir);
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize();
+        Assert.Equal("Mod Knife", service.GetDefByDefName("Weapon_Knife").Label);
+
+        // ModsConfig 追加一个未安装 mod 的条目：激活顺序变化，但文件集合与内容包顺序均不变。
+        WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld", "Author.ModA", "Missing.Mod");
+
+        var state = service.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        Assert.Null(state.ChangedFiles);
+        Assert.Null(state.AddedFiles);
+        Assert.Null(state.RemovedFiles);
+        Assert.Null(service.LastParsedFiles); // 不解析任何 XML
+
+        // 内容包顺序未变：Def 结果与顺序不变。
+        Assert.Equal("Mod Knife", service.GetDefByDefName("Weapon_Knife").Label);
+        Assert.Equal(
+            new[] { "ludeon.rimworld", "Author.ModA" },
+            service.GetDatabase().ContentPacks.Select(p => p.PackageId).ToArray());
+
+        // 新的激活顺序已持久化：再次初始化 → cache-hit。
+        Assert.Equal("cache-hit", service.Initialize().UpdateMode);
+    }
+
+    /// <summary>
+    /// 新增语言目录（语言文件 Added）→ languageChanged → ParseAllLanguages 重解析全部语言文件，
+    /// 新语言与 Keyed 条目生效并落库（重启后 cache-hit 仍可见）。
+    /// </summary>
+    [Fact]
+    public void AddedLanguageDir_NewLanguageAppears_Incremental()
+    {
+        using var env = new TestEnv();
+        var core = WriteGamePack(env.Temp, env.GameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(env.Temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>Knife</label></ThingDef></Defs>""");
+        // 初始仅 English（需要任意 Keyed 文件使其成为已发现语言）。
+        var coreDir = Path.Combine(env.GameDir, "Data", "Core");
+        Directory.CreateDirectory(Path.Combine(coreDir, "Languages", "English"));
+        WriteXml(env.Temp, core, "Languages/English/Keyed/UI.xml",
+            "<LanguageData><Greeting>Hello</Greeting></LanguageData>");
+        WriteModsConfig(env.Temp, env.GameDir, "ludeon.rimworld");
+
+        var service = new DefCatalogService(env.Locator, env.Mods, env.Store);
+        service.Initialize();
+        Assert.Single(service.GetLanguages(null));
+
+        // 新增语言目录（Deutsch）：语言文件 Added → 语言级增量。
+        WriteXml(env.Temp, core, "Languages/Deutsch/Keyed/UI.xml",
+            "<LanguageData><Greeting>Hallo</Greeting></LanguageData>");
+
+        var state = service.Initialize();
+        Assert.Equal("incremental", state.UpdateMode);
+        Assert.Contains(state.AddedFiles ?? new List<string>(), f => f.Contains("Deutsch/Keyed/UI.xml"));
+        Assert.Empty(state.ChangedFiles ?? new List<string>());
+        Assert.Empty(state.RemovedFiles ?? new List<string>());
+
+        var langs = service.GetLanguages(null);
+        Assert.Equal(2, langs.Count);
+        var deutsch = langs.First(l => l.FolderName == "Deutsch");
+        Assert.True(deutsch.FriendlyNameEnglish == "Deutsch");
+        var (items, total) = service.SearchKeyed("Hallo", null, deutsch, 5);
+        Assert.Equal(1, total);
+        Assert.Equal("Hallo", items[0].Entry.Value);
+
+        // 语言与 Keyed 已落库：重启后 cache-hit 仍可见。
+        var s2 = env.NewService();
+        Assert.Equal("cache-hit", s2.Initialize().UpdateMode);
+        var d2 = s2.GetLanguages(null).First(l => l.FolderName == "Deutsch");
+        var (items2, total2) = s2.SearchKeyed("Hallo", null, d2, 5);
+        Assert.Equal(1, total2);
+        Assert.Equal("Hallo", items2[0].Entry.Value);
+    }
 }
