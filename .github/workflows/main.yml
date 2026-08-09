@@ -121,6 +121,7 @@ jobs:
           mkdir -p "$stage_dir"
           cp "$publish_dir/${EXECUTABLE}" "$stage_dir/"
           cp README.md "$stage_dir/"
+          cp README.zh-CN.md "$stage_dir/"
 
           cat > "$stage_dir/INSTALL.txt" <<EOF
           RimworldDataServer ${RELEASE_TAG}
