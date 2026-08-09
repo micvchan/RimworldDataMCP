@@ -18,10 +18,11 @@
 
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
    启动 RimworldDataServer 时不传 --game-dir/--workshop-dir，由服务器自动探测本机真实的
-   Rimworld 安装（Steam 注册表/libraryfolders.vdf/默认候选路径），先用 get_game_info 验证
-   自动探测是否生效（detectionSource 应为自动探测来源），再以真实游戏数据（Data/ + 本地
+   Rimworld 安装（Steam 注册表/libraryfolders.vdf/默认候选路径），先用 get_game_info 验证自动探测是否生效（detectionSource 应为自动探测来源），再以真实游戏数据（Data/ + 本地
    Mods/ + 创意工坊 + 真实 ModsConfig.xml 激活顺序）验证全部工具返回合理结果，并检测初始化
-   （forceRefresh vs cache-hit）、查询、搜索与 XPath 查询性能。
+   （forceRefresh vs cache-hit）、查询、搜索与 XPath 查询性能。另验证惰性加载：本地化仅
+   「默认语言 + 激活语言」预载入内存索引并落库，非预载语言首次查询按需合并（同进程用保留
+   贡献；重启后经 ReparseLanguage 按需重解析），并检测其耗时。
    SQLite 缓存写入临时目录（--def-db-cache-dir），可用 --keep-cache 保留以便复跑。
    未激活 mod 测试默认关闭（--test-inactive）：本机常见大量订阅未启用的创意工坊 mod，
    含未激活内容的全量构建与模式切换可能耗时数十秒，仅在显式开启时执行。
@@ -1011,20 +1012,47 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(s3["totalMatches"] >= 1, "search_defs(language=English) 应至少 1 个匹配")
     print(f"[ok] search_defs(language=English) totalMatches={s3['totalMatches']} 耗时={ms:.0f}ms")
 
+    # --- 惰性加载：非默认(English)/非激活语言按需加载 ---
+    # 惰性加载后仅「默认语言 + 激活语言（Prefs）」在构建时预载入内存索引并落库；其余语言
+    # 首次查询时合并（同进程用保留贡献，零 I/O）。此处选一个既非 English 也非激活语言的语言验证。
+    active_name = langs["activeLanguage"]
+    lazy_candidates = [l for l in langs["languages"] if l != "English" and l != active_name]
+    lazy_lang = lazy_candidates[0] if lazy_candidates else None
+    if lazy_lang is None:
+        print("[info] 语言集合仅含默认/激活语言，跳过惰性加载冒烟（无第三语言）")
+    else:
+        (ll, ms_ll) = measure(f'find_translation(query="OK", language={lazy_lang}) 惰性加载(同进程)', perf,
+                              lambda: ok(call_tool(client, "find_translation",
+                                                   {"query": "OK", "language": lazy_lang}),
+                                         "find_translation(惰性语言)"))
+        check(ll["totalMatches"] >= 1,
+              f"惰性语言 {lazy_lang} 应能查询到 OK，实际 total={ll['totalMatches']}")
+        check(ll["matches"][0].get("filePath"), f"惰性语言 {lazy_lang} 条目应含 filePath")
+        print(f"[ok] 惰性加载（同进程）：{lazy_lang}（非默认/非激活）首次查询 "
+              f"total={ll['totalMatches']} 耗时={ms_ll:.0f}ms")
+        (_, ms_ll2) = measure(f'find_translation(query="OK", language={lazy_lang}) 再次(内存命中)', perf,
+                              lambda: ok(call_tool(client, "find_translation",
+                                                   {"query": "OK", "language": lazy_lang}),
+                                         "find_translation(惰性语言再次)"))
+        print(f"[ok] 惰性语言 {lazy_lang} 二次查询 耗时={ms_ll2:.0f}ms（应内存命中）")
+
     if test_inactive:
         # 60s 总耗时约束：含未激活测试不再写回仅激活缓存（写回需删除数十万行，约 10s+），
         # 会话二一并跳过（懒加载 cache-hit 场景由默认模式覆盖）。含未激活隔离语义已由上文覆盖。
         print("[info] --test-inactive 下为满足 60s 总耗时，跳过会话二（懒加载 cache-hit 由默认模式覆盖）")
 
-    return d  # 供会话二对比
+    return d, lazy_lang  # 供会话二对比（d = def 数据；lazy_lang = 惰性加载语言名）
 
 
-def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name: str, test_inactive: bool) -> list[tuple[str, float]]:
+def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name: str, test_inactive: bool,
+                              lazy_lang: str | None = None) -> list[tuple[str, float]]:
     """会话二：重启新进程，不经 initialize 直接查询（懒加载，应走缓存命中）。
 
     test_inactive=true 时会话一结束时已写回「仅激活」缓存（60s 总耗时约束下避免
     「缓存含未激活 → 懒加载仅激活」的二次重构建；该隔离语义由会话一查询隔离覆盖），
-    懒加载为纯 cache-hit；关闭时同为纯 cache-hit。返回会话二耗时表。"""
+    懒加载为纯 cache-hit；关闭时同为纯 cache-hit。
+    lazy_lang 非空时额外验证「重启后惰性加载」：缓存仅落默认+激活两语言，非预载语言
+    首次查询走按需重解析（ReparseLanguage 路径）。返回会话二耗时表。"""
     print("\n--- 会话二：重启后懒加载（缓存命中 + 查询一次到位）---")
     proc, stderr_lines = start_real_server(exe_path, cache_dir)
     t_start = time.perf_counter()
@@ -1054,6 +1082,19 @@ def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name:
                            lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
                                       "get_def_data(稳态)"))
         print(f"[ok] 稳态查询 get_def_data({KNOWN_DEF}) 耗时={ms2:.0f}ms（内存命中）")
+
+        # 惰性加载（重启后）：缓存仅落默认+激活语言，非预载语言首次查询走按需重解析。
+        if lazy_lang:
+            (ll, ms_lazy) = measure(f"重启后惰性 find_translation(query=OK, language={lazy_lang})", perf,
+                                    lambda: ok(call_tool(client, "find_translation",
+                                                         {"query": "OK", "language": lazy_lang}),
+                                               "find_translation(重启后惰性语言)"))
+            check(ll["totalMatches"] >= 1,
+                  f"重启后惰性语言 {lazy_lang} 应能查询到 OK，实际 total={ll['totalMatches']}")
+            check(ll["matches"][0].get("filePath"), f"重启后惰性语言 {lazy_lang} 条目应含 filePath")
+            print(f"[ok] 重启后惰性加载 {lazy_lang} total={ll['totalMatches']} 耗时={ms_lazy:.0f}ms"
+                  f"（ReparseLanguage：缓存仅预载默认+激活，其余按需重解析）")
+
         print(f"[info] 服务器启动→握手耗时={startup_ms:.0f}ms，首请求预热耗时={ms_warm:.0f}ms，"
               f"懒加载/稳态比≈{ms / ms2:.0f}x")
         return perf
@@ -1138,7 +1179,7 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
         print(f"使用创意工坊: {workshop_dir or '（未找到，跳过）'}")
 
         print("\n--- 会话一：初始化与查询 ---")
-        prev = session_initialize_and_queries(client, perf, test_inactive)
+        prev, lazy_lang = session_initialize_and_queries(client, perf, test_inactive)
         t_sess1_end = time.perf_counter()
 
         # 结束会话一。
@@ -1159,7 +1200,7 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
             t_sess2_end = time.perf_counter()
         else:
             t_sess2 = time.perf_counter()
-            perf2 = session_restart_lazy_load(exe, cache_dir, prev["parentName"], test_inactive)
+            perf2 = session_restart_lazy_load(exe, cache_dir, prev["parentName"], test_inactive, lazy_lang)
             perf.extend(perf2)
             t_sess2_end = time.perf_counter()
 

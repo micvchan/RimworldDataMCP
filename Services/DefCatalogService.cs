@@ -30,6 +30,8 @@ public sealed class DefCatalogService
     private readonly Dictionary<string, DefDatabase> _databases = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<DefRecord, DefDatabase> _defOwners = new(ReferenceEqualityComparer.Instance);
     private IReadOnlyList<string>? _lastParsedFiles;
+    /// <summary>最近一次 Discover 结果：惰性加载语言时按需重解析该语言文件（重启后贡献未保留时）。</summary>
+    private BuildDiscoveryResult? _lastDiscovery;
 
     public DefCatalogService(RimworldLocator locator, ModCatalogService catalog, DefCacheStore? cacheStore = null)
     {
@@ -72,6 +74,7 @@ public sealed class DefCatalogService
             var timings = new BuildTimings();
             Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
+            _lastDiscovery = discovery;
             var tarLangCount = discovery.LanguageDirs.Count(d => d.TarPath != null);
             Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count} tarLangs={tarLangCount}");
             var versionKey = discovery.VersionKey;
@@ -627,26 +630,31 @@ public sealed class DefCatalogService
         if (string.IsNullOrWhiteSpace(query))
             throw new ArgumentException("query 不能为空。", nameof(query));
 
-        var db = GetDatabase(version);
-        var lang = ResolveLanguage(version, language);
-
-        ContentPack? modPack = null;
-        if (!string.IsNullOrWhiteSpace(mod))
+        lock (_gate)
         {
-            modPack = MatchContentPack(db.ContentPacks, mod);
-            if (modPack == null)
+            var db = GetDatabase(version);
+            var lang = ResolveLanguage(version, language);
+            // 惰性加载：目标语言可能未随构建入内存（仅默认+激活预载）。
+            if (lang != null) EnsureLanguageLoaded(db, lang);
+
+            ContentPack? modPack = null;
+            if (!string.IsNullOrWhiteSpace(mod))
             {
-                throw new ToolErrorException(
-                    "mod_not_found",
-                    $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
-                    hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+                modPack = MatchContentPack(db.ContentPacks, mod);
+                if (modPack == null)
+                {
+                    throw new ToolErrorException(
+                        "mod_not_found",
+                        $"未找到内容包: '{mod}'。可先用 list_mods 查看全部包名与目录名。",
+                        hints: new[] { new ToolErrorHint("list_mods", new { }, "列出全部 mod 的包名与目录名") });
+                }
             }
+
+            var clampedLimit = Math.Clamp(limit, 0, 50);
+            var clampedOffset = Math.Max(0, offset);
+
+            return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
         }
-
-        var clampedLimit = Math.Clamp(limit, 0, 50);
-        var clampedOffset = Math.Max(0, offset);
-
-        return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
     }
 
     /// <summary>
@@ -965,9 +973,13 @@ public sealed class DefCatalogService
     /// <summary>Def 的翻译后 label/description（回退链：目标语言注入 → 默认语言注入 → 原始值）。</summary>
     public (string? Label, string? Description) GetTranslatedLabelAndDescription(DefRecord def, string? version, string? language)
     {
-        var db = GetDatabase(version);
-        var lang = ResolveLanguage(version, language);
-        return (TranslatedLabel(def, lang, db.Localization), TranslatedDescription(def, lang, db.Localization));
+        lock (_gate)
+        {
+            var db = GetDatabase(version);
+            var lang = ResolveLanguage(version, language);
+            if (lang != null) EnsureLanguageLoaded(db, lang);
+            return (TranslatedLabel(def, lang, db.Localization), TranslatedDescription(def, lang, db.Localization));
+        }
     }
 
     /// <summary>
@@ -1034,48 +1046,52 @@ public sealed class DefCatalogService
     /// useRegex=true 时按正则匹配 key（50）/value（25），无效正则抛 invalid_regex。</summary>
     public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0, bool useRegex = false)
     {
-        var db = GetDatabase(version);
-        var langId = lang.FolderName.ToLowerInvariant();
-        var results = new List<KeyedSearchMatch>();
-        if (db.Localization.KeyedByLang.TryGetValue(langId, out var map))
+        lock (_gate)
         {
-            if (useRegex)
+            var db = GetDatabase(version);
+            EnsureLanguageLoaded(db, lang);
+            var langId = lang.FolderName.ToLowerInvariant();
+            var results = new List<KeyedSearchMatch>();
+            if (db.Localization.KeyedByLang.TryGetValue(langId, out var map))
             {
-                var regex = CompileRegex(query);
-                foreach (var (key, entry) in map)
+                if (useRegex)
                 {
-                    var score = 0;
-                    if (regex.IsMatch(key)) score = Math.Max(score, 50);
-                    if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
-                    if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                    var regex = CompileRegex(query);
+                    foreach (var (key, entry) in map)
+                    {
+                        var score = 0;
+                        if (regex.IsMatch(key)) score = Math.Max(score, 50);
+                        if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
+                        if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                    }
+                }
+                else
+                {
+                    foreach (var (key, entry) in map)
+                    {
+                        var score = 0;
+                        if (key.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 100;
+                        else if (key.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = 80;
+                        else if (key.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 60;
+                        else if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 40;
+                        if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
+                    }
                 }
             }
-            else
+
+            results.Sort((a, b) =>
             {
-                foreach (var (key, entry) in map)
-                {
-                    var score = 0;
-                    if (key.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 100;
-                    else if (key.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = 80;
-                    else if (key.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 60;
-                    else if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = 40;
-                    if (score > 0) results.Add(new KeyedSearchMatch(entry, score));
-                }
-            }
+                var byScore = b.Score.CompareTo(a.Score);
+                if (byScore != 0) return byScore;
+                return string.Compare(a.Entry.Key, b.Entry.Key, StringComparison.OrdinalIgnoreCase);
+            });
+
+            var total = results.Count;
+            var clampedOffset = Math.Max(0, offset);
+            return (limit == 0
+                ? results.Skip(clampedOffset).ToList()
+                : results.Skip(clampedOffset).Take(limit).ToList(), total);
         }
-
-        results.Sort((a, b) =>
-        {
-            var byScore = b.Score.CompareTo(a.Score);
-            if (byScore != 0) return byScore;
-            return string.Compare(a.Entry.Key, b.Entry.Key, StringComparison.OrdinalIgnoreCase);
-        });
-
-        var total = results.Count;
-        var clampedOffset = Math.Max(0, offset);
-        return (limit == 0
-            ? results.Skip(clampedOffset).ToList()
-            : results.Skip(clampedOffset).Take(limit).ToList(), total);
     }
 
     /// <summary>
@@ -1085,56 +1101,164 @@ public sealed class DefCatalogService
     /// </summary>
     public (List<DefInjectedSearchMatch> Items, int Total) SearchDefInjected(string query, bool useRegex, string? version, LanguageRecord lang, int limit, int offset = 0)
     {
-        var db = GetDatabase(version);
-        var langId = lang.FolderName.ToLowerInvariant();
-        var results = new List<DefInjectedSearchMatch>();
-        if (db.Localization.DefInjectedByLang.TryGetValue(langId, out var map))
+        lock (_gate)
         {
-            if (useRegex)
+            var db = GetDatabase(version);
+            EnsureLanguageLoaded(db, lang);
+            var langId = lang.FolderName.ToLowerInvariant();
+            var results = new List<DefInjectedSearchMatch>();
+            if (db.Localization.DefInjectedByLang.TryGetValue(langId, out var map))
             {
-                var regex = CompileRegex(query);
-                foreach (var (_, entry) in map)
+                if (useRegex)
                 {
-                    var score = 0;
-                    if (regex.IsMatch(entry.DefName)) score = Math.Max(score, 50);
-                    if (regex.IsMatch(entry.Field)) score = Math.Max(score, 50);
-                    if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
-                    if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
+                    var regex = CompileRegex(query);
+                    foreach (var (_, entry) in map)
+                    {
+                        var score = 0;
+                        if (regex.IsMatch(entry.DefName)) score = Math.Max(score, 50);
+                        if (regex.IsMatch(entry.Field)) score = Math.Max(score, 50);
+                        if (regex.IsMatch(entry.Value)) score = Math.Max(score, 25);
+                        if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
+                    }
                 }
+                else
+                {
+                    foreach (var (_, entry) in map)
+                    {
+                        var score = 0;
+                        if (entry.DefName.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 100);
+                        else if (entry.DefName.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 80);
+                        else if (entry.DefName.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 60);
+
+                        if (entry.Field.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 50);
+                        else if (entry.Field.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 40);
+                        else if (entry.Field.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 30);
+
+                        if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 25);
+                        if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
+                    }
+                }
+            }
+
+            results.Sort((a, b) =>
+            {
+                var byScore = b.Score.CompareTo(a.Score);
+                if (byScore != 0) return byScore;
+                var byDefName = string.Compare(a.Entry.DefName, b.Entry.DefName, StringComparison.OrdinalIgnoreCase);
+                if (byDefName != 0) return byDefName;
+                return string.Compare(a.Entry.Field, b.Entry.Field, StringComparison.OrdinalIgnoreCase);
+            });
+
+            var total = results.Count;
+            var clampedOffset = Math.Max(0, offset);
+            return (limit == 0
+                ? results.Skip(clampedOffset).ToList()
+                : results.Skip(clampedOffset).Take(limit).ToList(), total);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 惰性加载：仅默认语言 + 激活语言在构建时入内存索引，其余语言首次查询时按需合并
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// 惰性加载目标语言的生效条目（Keyed/DefInjected）到内存索引。
+    /// 数据来源：构建期保留的贡献（同进程，零 I/O）或按需重解析该语言文件（重启后，
+    /// 缓存仅落默认+激活两语言，其余语言文件仍在磁盘）。幂等；须在 _gate 锁内调用。
+    /// </summary>
+    private void EnsureLanguageLoaded(DefDatabase db, LanguageRecord lang)
+    {
+        var langId = lang.FolderName.ToLowerInvariant();
+        lock (_gate)
+        {
+            if (db.Localization.KeyedByLang.ContainsKey(langId)) return;
+
+            List<KeyedContribution> keyed;
+            List<DefInjectedContribution> inj;
+            if (db.Localization.KeyedContributions.Count > 0)
+            {
+                // 同进程构建：贡献已保留，直接按语言过滤合并（与全量构建合并规则一致）。
+                keyed = new List<KeyedContribution>();
+                foreach (var c in db.Localization.KeyedContributions)
+                    if (SameLanguage(c.Language, lang)) keyed.Add(c);
+                inj = new List<DefInjectedContribution>();
+                foreach (var c in db.Localization.DefInjectedContributions)
+                    if (SameLanguage(c.Language, lang)) inj.Add(c);
             }
             else
             {
-                foreach (var (_, entry) in map)
-                {
-                    var score = 0;
-                    if (entry.DefName.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 100);
-                    else if (entry.DefName.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 80);
-                    else if (entry.DefName.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 60);
-
-                    if (entry.Field.Equals(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 50);
-                    else if (entry.Field.StartsWith(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 40);
-                    else if (entry.Field.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 30);
-
-                    if (entry.Value.Contains(query, StringComparison.OrdinalIgnoreCase)) score = Math.Max(score, 25);
-                    if (score > 0) results.Add(new DefInjectedSearchMatch(entry, score));
-                }
+                // 重启后（缓存加载路径）：贡献未保留，按需重解析该语言文件。
+                (keyed, inj) = ReparseLanguage(db, lang);
             }
+
+            var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in db.ContentPacks) packById[p.PackageId] = p;
+            MergeKeyedContributions(db.Localization.KeyedByLang, keyed, packById);
+            MergeDefInjectedContributions(db.Localization.DefInjectedByLang, inj, packById);
+            // 标记已加载（即使无条目也占位，避免每次查询重复解析）。
+            db.Localization.KeyedByLang.TryAdd(langId, new Dictionary<string, KeyedEntry>());
+            if (!db.Localization.DefInjectedByLang.ContainsKey(langId))
+                db.Localization.DefInjectedByLang[langId] =
+                    new Dictionary<(string DefType, string DefName, string Field), DefInjectedEntry>(DefInjKeyComparer.Instance);
         }
+    }
 
-        results.Sort((a, b) =>
+    private static bool SameLanguage(LanguageRecord a, LanguageRecord b)
+        => string.Equals(a.FolderName, b.FolderName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>按需重解析单个语言的文件 → 贡献（重启后惰性加载；复用最近一次 Discover 结果）。</summary>
+    private (List<KeyedContribution> Keyed, List<DefInjectedContribution> DefInjected) ReparseLanguage(DefDatabase db, LanguageRecord lang)
+    {
+        var discovery = _lastDiscovery;
+        if (discovery == null)
         {
-            var byScore = b.Score.CompareTo(a.Score);
-            if (byScore != 0) return byScore;
-            var byDefName = string.Compare(a.Entry.DefName, b.Entry.DefName, StringComparison.OrdinalIgnoreCase);
-            if (byDefName != 0) return byDefName;
-            return string.Compare(a.Entry.Field, b.Entry.Field, StringComparison.OrdinalIgnoreCase);
-        });
+            discovery = Discover(db.Version, includeInactive: false);
+            _lastDiscovery = discovery;
+        }
+        var dirs = new Dictionary<(string PackId, string DirPath), LanguageDir>();
+        foreach (var dir in lang.Dirs) dirs[(dir.Pack.PackageId, dir.Path)] = dir;
+        if (dirs.Count == 0) return (new(), new());
 
-        var total = results.Count;
-        var clampedOffset = Math.Max(0, offset);
-        return (limit == 0
-            ? results.Skip(clampedOffset).ToList()
-            : results.Skip(clampedOffset).Take(limit).ToList(), total);
+        var files = discovery.Fingerprint.Files
+            .Where(f => f.Kind == FileKind.Languages && LanguageFileDirPath(f, dirs) != null)
+            .ToList();
+        if (files.Count == 0) return (new(), new());
+
+        var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
+        LoadDocuments(files, parsed);
+
+        var keyed = new List<KeyedContribution>();
+        var defInjected = new List<DefInjectedContribution>();
+        foreach (var f in files)
+        {
+            var dirPath = LanguageFileDirPath(f, dirs)!;
+            if (!dirs.TryGetValue((f.PackId, dirPath), out var dir)) continue;
+            if (!parsed.TryGetValue(f.Path, out var doc) || doc.Root == null) continue;
+            var pack = dir.Pack;
+            if (f.Key.Contains("/Keyed/", StringComparison.OrdinalIgnoreCase))
+                ParseKeyedFile(doc.Root, f, lang, pack, dir, keyed);
+            else if (f.Key.Contains("/DefInjected/", StringComparison.OrdinalIgnoreCase))
+                ParseDefInjectedFile(doc.Root, f, lang, pack, dir, defInjected);
+        }
+        return (keyed, defInjected);
+    }
+
+    /// <summary>语言文件所属目录路径（tar 条目 = tar 文件路径；真实文件 = 加载目录/Languages/&lt;dirName&gt;）；
+    /// 不属任何已知语言目录时返回 null。复刻 ParseLocalization 的 dirPath 推导。</summary>
+    private static string? LanguageFileDirPath(FileFingerprint f, Dictionary<(string PackId, string DirPath), LanguageDir> dirs)
+    {
+        var tarSep = f.Path.IndexOf(TarLanguageContent.EntrySeparator, StringComparison.Ordinal);
+        if (tarSep >= 0)
+        {
+            var tarDirPath = f.Path[..tarSep];
+            return dirs.ContainsKey((f.PackId, tarDirPath)) ? tarDirPath : null;
+        }
+        var key = f.Key;
+        var segments = key.Split('/');
+        if (segments.Length < 2 || !segments[0].Equals("Languages", StringComparison.OrdinalIgnoreCase)) return null;
+        var loadFolderPath = f.Path.Substring(0, f.Path.Length - key.Length);
+        var realDirPath = Path.GetFullPath(Path.Combine(loadFolderPath, "Languages", segments[1]));
+        return dirs.ContainsKey((f.PackId, realDirPath)) ? realDirPath : null;
     }
 
     /// <summary>编译忽略大小写的正则；无效模式抛 invalid_regex（带关闭 regex 的提示）。</summary>
@@ -1157,29 +1281,33 @@ public sealed class DefCatalogService
     /// <summary>对 Def 的继承合并 XML 注入翻译（标量字段，缺失元素补齐）；返回注入后 XML 与生效语言 friendlyNameEnglish。</summary>
     public (string Xml, string? Language) InjectTranslations(DefRecord def, string? version, string? language)
     {
-        var db = GetDatabase(version);
-        var lang = ResolveLanguage(version, language);
-        var resolved = GetResolvedXml(def);
-        if (resolved == null) return (def.RawXml, null);
-
-        var node = new XElement(resolved);
-        var appliedTarget = false;
-        var appliedDefault = false;
-        if (lang != null)
+        lock (_gate)
         {
-            appliedTarget = ApplyInjections(node, def, lang.FolderName.ToLowerInvariant(), db.Localization);
-            var defLang = db.Localization.DefaultLanguage;
-            if (defLang != null && !string.Equals(defLang.FolderName, lang.FolderName, StringComparison.OrdinalIgnoreCase))
-            {
-                appliedDefault = ApplyMissingInjections(node, def, lang.FolderName.ToLowerInvariant(),
-                    defLang.FolderName.ToLowerInvariant(), db.Localization);
-            }
-        }
+            var db = GetDatabase(version);
+            var lang = ResolveLanguage(version, language);
+            if (lang != null) EnsureLanguageLoaded(db, lang);
+            var resolved = GetResolvedXml(def);
+            if (resolved == null) return (def.RawXml, null);
 
-        var actualLang = appliedTarget
-            ? lang?.FriendlyNameEnglish
-            : appliedDefault ? db.Localization.DefaultLanguage?.FriendlyNameEnglish : lang?.FriendlyNameEnglish;
-        return (node.ToString(), actualLang);
+            var node = new XElement(resolved);
+            var appliedTarget = false;
+            var appliedDefault = false;
+            if (lang != null)
+            {
+                appliedTarget = ApplyInjections(node, def, lang.FolderName.ToLowerInvariant(), db.Localization);
+                var defLang = db.Localization.DefaultLanguage;
+                if (defLang != null && !string.Equals(defLang.FolderName, lang.FolderName, StringComparison.OrdinalIgnoreCase))
+                {
+                    appliedDefault = ApplyMissingInjections(node, def, lang.FolderName.ToLowerInvariant(),
+                        defLang.FolderName.ToLowerInvariant(), db.Localization);
+                }
+            }
+
+            var actualLang = appliedTarget
+                ? lang?.FriendlyNameEnglish
+                : appliedDefault ? db.Localization.DefaultLanguage?.FriendlyNameEnglish : lang?.FriendlyNameEnglish;
+            return (node.ToString(), actualLang);
+        }
     }
 
     /// <summary>应用目标语言全部注入（按 defName/type 过滤）；返回是否应用了任意字段。</summary>
@@ -1952,8 +2080,8 @@ public sealed class DefCatalogService
             }
         }
 
-        // 4. 本地化索引（语言 / Keyed / DefInjected 合并）。
-        var localizationIndex = BuildLocalizationIndex(packsByPackageId, localization);
+        // 4. 本地化索引（语言 / Keyed / DefInjected 合并；惰性加载：仅默认 + 激活语言入内存）。
+        var localizationIndex = BuildLocalizationIndex(packsByPackageId, localization, ReadPrefsLanguage());
 
         var stats = new DefDatabaseStats
         {
@@ -2258,7 +2386,7 @@ public sealed class DefCatalogService
     /// 生效条目模式（缓存加载）直接分组。
     /// </summary>
     private static LocalizationIndex BuildLocalizationIndex(
-        Dictionary<string, ContentPack> packsByPackageId, LocalizationBuildData data)
+        Dictionary<string, ContentPack> packsByPackageId, LocalizationBuildData data, string? prefsLangFolderName)
     {
         var languages = data.Languages
             .OrderBy(l => l.FolderName, StringComparer.OrdinalIgnoreCase)
@@ -2283,64 +2411,34 @@ public sealed class DefCatalogService
         var defaultLanguage = languages.FirstOrDefault(l => string.Equals(l.FolderName, "English", StringComparison.OrdinalIgnoreCase))
                               ?? languages.FirstOrDefault();
 
+        // 惰性加载：仅「默认语言 + 激活语言（Prefs）」（至多 2 个）在构建时合并入内存索引并落库，
+        // 其余语言在首次查询时按需合并（LazyLoadLanguage）——SQLite 行写入量从全语言 55 万行降到 2 语言 ~3.8 万行。
+        var eager = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (defaultLanguage != null) eager.Add(defaultLanguage.FolderName);
+        if (prefsLangFolderName != null && byFolder.TryGetValue(prefsLangFolderName, out var activeLang))
+            eager.Add(activeLang.FolderName);
+
         var keyedByLang = new Dictionary<string, Dictionary<string, KeyedEntry>>(StringComparer.OrdinalIgnoreCase);
         var injByLang = new Dictionary<string, Dictionary<(string DefType, string DefName, string Field), DefInjectedEntry>>(StringComparer.OrdinalIgnoreCase);
 
         if (data.EffectiveKeyed != null)
         {
-            foreach (var e in data.EffectiveKeyed) AddKeyedEntry(keyedByLang, e);
+            foreach (var e in data.EffectiveKeyed)
+                if (eager.Contains(e.Language.FolderName)) AddKeyedEntry(keyedByLang, e);
         }
         else if (data.KeyedContributions != null)
         {
-            // 排序后 SetOrAdd：最后一个（最大排序键）生效。
-            foreach (var c in data.KeyedContributions
-                         .OrderBy(c => LoadOrderOf(c.Pack, packsByPackageId))
-                         .ThenBy(c => c.FolderIdx)
-                         .ThenBy(c => c.File, StringComparer.OrdinalIgnoreCase)
-                         .ThenBy(c => c.Line ?? 0))
-            {
-                AddKeyedEntry(keyedByLang, new KeyedEntry
-                {
-                    Language = c.Language,
-                    Key = c.Key,
-                    Value = c.Value,
-                    IsPlaceholder = c.IsPlaceholder,
-                    Line = c.Line,
-                    File = c.File,
-                    FilePath = c.FilePath,
-                    Pack = c.Pack,
-                    LoadFolder = c.LoadFolder
-                });
-            }
+            MergeKeyedContributions(keyedByLang, data.KeyedContributions.Where(c => eager.Contains(c.Language.FolderName)), packsByPackageId);
         }
 
         if (data.EffectiveDefInjected != null)
         {
-            foreach (var e in data.EffectiveDefInjected) AddDefInjectedEntry(injByLang, e);
+            foreach (var e in data.EffectiveDefInjected)
+                if (eager.Contains(e.Language.FolderName)) AddDefInjectedEntry(injByLang, e);
         }
         else if (data.DefInjectedContributions != null)
         {
-            foreach (var c in data.DefInjectedContributions
-                         .OrderBy(c => LoadOrderOf(c.Pack, packsByPackageId))
-                         .ThenBy(c => c.FolderIdx)
-                         .ThenBy(c => c.File, StringComparer.OrdinalIgnoreCase)
-                         .ThenBy(c => c.Line ?? 0))
-            {
-                AddDefInjectedEntry(injByLang, new DefInjectedEntry
-                {
-                    Language = c.Language,
-                    DefType = c.DefType,
-                    DefName = c.DefName,
-                    Field = c.Field,
-                    Value = c.Value,
-                    IsPlaceholder = c.IsPlaceholder,
-                    Line = c.Line,
-                    File = c.File,
-                    FilePath = c.FilePath,
-                    Pack = c.Pack,
-                    LoadFolder = c.LoadFolder
-                });
-            }
+            MergeDefInjectedContributions(injByLang, data.DefInjectedContributions.Where(c => eager.Contains(c.Language.FolderName)), packsByPackageId);
         }
 
         return new LocalizationIndex
@@ -2353,6 +2451,60 @@ public sealed class DefCatalogService
             KeyedContributions = data.KeyedContributions ?? new List<KeyedContribution>(),
             DefInjectedContributions = data.DefInjectedContributions ?? new List<DefInjectedContribution>()
         };
+    }
+
+    /// <summary>按贡献合并 Keyed 生效条目：排序后 SetOrAdd（最后一个最大排序键生效）。构建期与惰性加载共用。</summary>
+    private static void MergeKeyedContributions(
+        Dictionary<string, Dictionary<string, KeyedEntry>> byLang,
+        IEnumerable<KeyedContribution> contributions, Dictionary<string, ContentPack> packsByPackageId)
+    {
+        foreach (var c in contributions
+                     .OrderBy(c => LoadOrderOf(c.Pack, packsByPackageId))
+                     .ThenBy(c => c.FolderIdx)
+                     .ThenBy(c => c.File, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(c => c.Line ?? 0))
+        {
+            AddKeyedEntry(byLang, new KeyedEntry
+            {
+                Language = c.Language,
+                Key = c.Key,
+                Value = c.Value,
+                IsPlaceholder = c.IsPlaceholder,
+                Line = c.Line,
+                File = c.File,
+                FilePath = c.FilePath,
+                Pack = c.Pack,
+                LoadFolder = c.LoadFolder
+            });
+        }
+    }
+
+    /// <summary>按贡献合并 DefInjected 生效条目：排序后 SetOrAdd（最后一个最大排序键生效）。构建期与惰性加载共用。</summary>
+    private static void MergeDefInjectedContributions(
+        Dictionary<string, Dictionary<(string DefType, string DefName, string Field), DefInjectedEntry>> byLang,
+        IEnumerable<DefInjectedContribution> contributions, Dictionary<string, ContentPack> packsByPackageId)
+    {
+        foreach (var c in contributions
+                     .OrderBy(c => LoadOrderOf(c.Pack, packsByPackageId))
+                     .ThenBy(c => c.FolderIdx)
+                     .ThenBy(c => c.File, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(c => c.Line ?? 0))
+        {
+            AddDefInjectedEntry(byLang, new DefInjectedEntry
+            {
+                Language = c.Language,
+                DefType = c.DefType,
+                DefName = c.DefName,
+                Field = c.Field,
+                Value = c.Value,
+                IsPlaceholder = c.IsPlaceholder,
+                Line = c.Line,
+                File = c.File,
+                FilePath = c.FilePath,
+                Pack = c.Pack,
+                LoadFolder = c.LoadFolder
+            });
+        }
     }
 
     private static void AddKeyedEntry(
@@ -2384,6 +2536,7 @@ public sealed class DefCatalogService
     internal (DefDatabase Db, bool ActiveModsKnown) BuildCore(string? version, bool includeInactive)
     {
         var discovery = Discover(version, includeInactive);
+        _lastDiscovery = discovery;
         return BuildFromDiscovery(discovery);
     }
 

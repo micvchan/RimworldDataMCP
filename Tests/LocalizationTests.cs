@@ -349,7 +349,14 @@ public class LocalizationTests : LocalizationTestBase
         var s1 = Catalog.Initialize();
         Assert.Equal("full", s1.UpdateMode);
         Assert.Equal(2, s1.LanguageCount);
-        Assert.True(s1.KeyedCount >= 3); // English Greeting + 中文 Greeting + LegacyKey
+        // 惰性加载：无 prefs 时仅默认语言 English 预载入内存索引；中文按需加载（KeyedCount 只统计已加载语言）。
+        Assert.Equal(1, s1.KeyedCount);
+
+        // 惰性加载验证：中文未预载，首次查询按需合并（同进程内用保留贡献，零 I/O）。
+        var zh0 = Catalog.ResolveLanguage(null, "ChineseSimplified")!;
+        var (zh0Items, _) = Catalog.SearchKeyed("Greeting", null, zh0, 5);
+        Assert.Single(zh0Items);
+        Assert.Equal("你好", zh0Items[0].Entry.Value);
 
         var s2 = Catalog.Initialize();
         Assert.Equal("cache-hit", s2.UpdateMode);
