@@ -4,9 +4,9 @@
 
 RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
 
-1. **游戏与 mod 定位**：自动定位 Rimworld 主目录与 Steam 创意工坊目录，扫描本地 `Mods` 目录与创意工坊中的所有 mod（解析 `About/About.xml` 的包名、读取激活状态、识别重复包名），游戏本体内容包（原版 Core 与官方 DLC）与 mod 形式相同，统一纳入 `search_mods`/`list_mods`（`source=Game`）；并给出 mod 在指定游戏版本下实际会加载的程序集路径（原版内容包返回 Managed 目录特殊响应），供 [DecompilerServer](../DecompilerServer/README.md)（上游项目 [pardeike/DecompilerServer](https://github.com/pardeike/DecompilerServer)）的 `load_assembly` 使用。
-2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
-3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
+1. **游戏与 mod 定位**：自动定位游戏与创意工坊目录，扫描本地与创意工坊中的全部 mod（解析包名、激活状态、重复检测），游戏本体内容包与 mod 统一纳入；并给出 mod 在指定版本下实际加载的程序集路径，供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
+2. **Def 数据数据库**：覆盖游戏与全部 mod 的 Def（XML），按游戏语义处理 XML 继承与补丁相关性，持久化为 SQLite 缓存（`defdb.db`）并支持增量更新。
+3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录（**DefInjected** 与 **Keyed**），随 `defdb.db` 一起持久化与增量更新。
 
 典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_info` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_def_types` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
 
