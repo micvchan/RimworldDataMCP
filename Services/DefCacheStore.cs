@@ -77,7 +77,8 @@ public sealed record StoredFingerprint
 
 /// <summary>
 /// Def 数据库 SQLite 持久化层：单文件缓存（defdb.db），低层行级读写，不做索引重算。
-/// 缓存键 = 版本键（"major.minor"）。所有写操作在单事务内完成（BEGIN IMMEDIATE）；
+/// 缓存键 = 调用方传入的版本键（"major.minor"；含未激活模式时为 "major.minor#inactive"，
+/// 两种模式在同一个 defdb.db 内分行存放、互不覆盖）。所有写操作在单事务内完成（BEGIN IMMEDIATE）；
 /// 写入全部批量（多行 VALUES + UPSERT）。初始化优先：不建二级索引、无 FTS5 全文索引
 /// （搜索统一走内存路径，搜索频率低，不值得为它付出写入开销）。
 /// 损坏容错：Has / TryReadStoredFingerprint 对 SqliteException / IOException / schema 不兼容一律返回 false / null。

@@ -685,7 +685,8 @@ public class DefCacheStoreTests : IDisposable
         Assert.Throws<ToolErrorException>(() => s2.GetDefByDefName("Weapon_Dagger"));
         Assert.Equal("Mod Knife", s2.GetDefByDefName("Weapon_Knife").Label);
 
-        // 懒加载重建后，SQLite 缓存同步为「仅激活」，显式 Initialize 状态一致。
+        // 两种模式分开缓存：懒加载查询全量构建了「仅激活」缓存，显式 Initialize 状态一致
+        // （含未激活的缓存仍保留在 "#inactive" 键下，不被覆盖）。
         Assert.Equal(1, s2.Initialize().DefCount);
         Assert.Throws<ToolErrorException>(() => s2.GetDefByDefName("Weapon_Dagger"));
     }
