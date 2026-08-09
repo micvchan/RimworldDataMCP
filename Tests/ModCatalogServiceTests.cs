@@ -594,4 +594,71 @@ public class ModCatalogServiceTests : IDisposable
 
         Assert.Throws<ArgumentException>(() => service.SearchMods("", false, 5));
     }
+
+    private static string WriteContentPack(TempFolder temp, string gameDir, string dirName, string packageId, string name)
+    {
+        var packDir = Path.Combine(gameDir, "Data", dirName);
+        Directory.CreateDirectory(Path.Combine(packDir, "About"));
+        File.WriteAllText(Path.Combine(packDir, "About", "About.xml"),
+            $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModMetaData>
+              <name>{name}</name>
+              <packageId>{packageId}</packageId>
+            </ModMetaData>
+            """);
+        return packDir;
+    }
+
+    [Fact]
+    public void SearchMods_IncludesGameContentPacks()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteContentPack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteContentPack(_temp, gameDir, "Royalty", "ludeon.rimworld.royalty", "Royalty");
+
+        // 目录名搜索命中原版 Core（Source=Game），形式与 mod 一致。
+        var (byDir, _) = service.SearchMods("core", false, 5);
+        var core = Assert.Single(byDir);
+        Assert.Equal(ModSource.Game, core.Mod.Source);
+        Assert.Equal("Core", core.Mod.DirectoryName);
+        Assert.Equal("ludeon.rimworld", core.Mod.PackageId);
+        Assert.Equal("Core", core.Mod.Name);
+        Assert.Equal(100, core.Score);
+
+        // 包名搜索命中官方 DLC。
+        var (byPkg, _) = service.SearchMods("ludeon.rimworld.royalty", false, 5);
+        Assert.Contains(byPkg, r => r.Mod.Source == ModSource.Game && r.Mod.DirectoryName == "Royalty");
+    }
+
+    [Fact]
+    public void SearchMods_RegexFindsGameContentPacks()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteContentPack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteContentPack(_temp, gameDir, "Biotech", "ludeon.rimworld.biotech", "Biotech");
+
+        var (items, total) = service.SearchMods("^ludeon\\.rimworld", true, 5);
+
+        Assert.Equal(2, total);
+        Assert.Equal(2, items.Count);
+        Assert.All(items, r => Assert.Equal(ModSource.Game, r.Mod.Source));
+    }
+
+    [Fact]
+    public void ResolveMod_GameContentPack_ResolvesByDirNameAndPackageId()
+    {
+        var (service, gameDir, _) = CreateService();
+        WriteContentPack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteContentPack(_temp, gameDir, "Royalty", "ludeon.rimworld.royalty", "Royalty");
+
+        var byDir = service.ResolveMod("Core");
+        Assert.Equal(ModSource.Game, byDir.Source);
+        Assert.Equal("ludeon.rimworld", byDir.PackageId);
+        Assert.Equal("Core", byDir.DirectoryName);
+
+        var byPkg = service.ResolveMod("ludeon.rimworld.royalty");
+        Assert.Equal(ModSource.Game, byPkg.Source);
+        Assert.Equal("Royalty", byPkg.DirectoryName);
+    }
 }

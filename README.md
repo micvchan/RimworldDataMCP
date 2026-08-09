@@ -2,7 +2,7 @@
 
 RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
 
-1. **游戏与 mod 定位**：自动定位 Rimworld 主目录与 Steam 创意工坊目录，扫描本地 `Mods` 目录与创意工坊中的所有 mod（解析 `About/About.xml` 的包名、读取激活状态、识别重复包名），并给出 mod 在指定游戏版本下实际会加载的程序集路径，供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
+1. **游戏与 mod 定位**：自动定位 Rimworld 主目录与 Steam 创意工坊目录，扫描本地 `Mods` 目录与创意工坊中的所有 mod（解析 `About/About.xml` 的包名、读取激活状态、识别重复包名），游戏本体内容包（原版 Core 与官方 DLC）与 mod 形式相同，统一纳入 `search_mods`/`list_mods`（`source=Game`）；并给出 mod 在指定游戏版本下实际会加载的程序集路径（原版内容包返回 Managed 目录特殊响应），供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
@@ -117,37 +117,39 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `list_mods`
 
-列出 mod。默认只显示**已激活** mod 的包名（packageId）。
+列出 mod 及游戏本体内容包（原版 Core 与官方 DLC，`source=Game`）。默认只显示**已激活**条目的包名（packageId）。
 
 返回字段（`data` 内）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `mods` | string[] | 包名（packageId）列表；`verbose=true` 时为 object[]，见下 |
-| `count` | int | mod 数量 |
-| `activeOnly` | boolean | 是否仅返回已激活 mod |
+| `count` | int | 条目数量 |
+| `activeOnly` | boolean | 是否仅返回已激活条目 |
 | `activeModsKnown` | boolean | 激活状态是否已知（`ModsConfig.xml` 缺失时为 `false`） |
 
-`verbose=true` 时：`mods` 元素为 object，含 `packageId`、`name`、`directoryName`、`source`（`Local`/`Workshop`）、`path`、`workshopId`（均 string）与 `isActive`（boolean）；额外返回 `duplicates`（object[]，重复包名：`key` string + `mods` object[]）、`modsConfigPath`（string）、`gameDir`（string）、`workshopDir`（string）。
+`verbose=true` 时：`mods` 元素为 object，含 `packageId`、`name`、`directoryName`、`source`（`Local`/`Workshop`/`Game`）、`path`、`workshopId`（均 string）与 `isActive`（boolean）；额外返回 `duplicates`（object[]，重复包名：`key` string + `mods` object[]）、`modsConfigPath`（string）、`gameDir`（string）、`workshopDir`（string）。
 
 参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `includeInactive` | `false` | 额外包含未激活的 mod |
+| `includeInactive` | `false` | 额外包含未激活的条目 |
 | `verbose` | `false` | 显示完整数据（name、directoryName、source、path、workshopId、isActive、duplicates、gameDir、workshopDir、modsConfigPath） |
 
-> 若激活状态无法判断（`Config/ModsConfig.xml` 在用户数据目录与游戏目录均不存在），默认退化为列出全部 mod，并标记 `activeModsKnown=false`。
+> 若激活状态无法判断（`Config/ModsConfig.xml` 在用户数据目录与游戏目录均不存在），默认退化为列出全部条目，并标记 `activeModsKnown=false`。
+
+> 游戏本体内容包与 mod 形式相同统一列出：Core 包名为 `ludeon.rimworld`，DLC 为官方包名（如 `ludeon.rimworld.royalty`）；`source=Game`，`path` 指向 `<游戏目录>/Data/<目录名>`，激活状态按 `ModsConfig.xml` 判断（Core 通常始终激活，DLC 仅在启用时激活）。
 
 #### `search_mods`
 
-按名称（包名 / 目录名）或正则表达式搜索 mod，按匹配程度排序，默认返回前 5 个。
+按名称（包名 / 目录名）或正则表达式搜索 mod 及游戏本体内容包（原版 Core 与官方 DLC，`source=Game`），按匹配程度排序，默认返回前 5 个。
 
 返回字段（`data` 内）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `mods` | object[] | 匹配的 mod 列表（见下） |
+| `mods` | object[] | 匹配的条目列表（见下） |
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
 
@@ -156,10 +158,10 @@ dotnet build RimworldDataServer.slnx -c Release
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `packageId` | string | 包名 |
-| `name` | string | mod 名称 |
+| `name` | string | 名称 |
 | `directoryName` | string | 目录名 |
-| `source` | string | 来源（`Local` / `Workshop`） |
-| `path` | string | mod 目录绝对路径 |
+| `source` | string | 来源（`Local` / `Workshop` / `Game`） |
+| `path` | string | 条目目录绝对路径 |
 | `workshopId` | string | 创意工坊 ID（无则 null） |
 | `isActive` | boolean | 是否激活 |
 | `matchScore` | int | 匹配度（100 精确 / 80 前缀 / 60 包含） |
@@ -174,9 +176,13 @@ dotnet build RimworldDataServer.slnx -c Release
 
 匹配度：精确 = 100，前缀 = 80，包含 = 60。正则无效时返回错误 `invalid_regex`。
 
+> 游戏本体内容包与 mod 形式相同纳入统一搜索（`source=Game`）：如搜索 `core`、`ludeon.rimworld`、`royalty` 可命中原版 Core 与官方 DLC，`path` 指向 `<游戏目录>/Data/<目录名>`。
+
 #### `get_mod_assemblies`
 
 按 mod 的包名（packageId）或目录名解析 mod，返回该 mod 在指定游戏版本下**实际会加载**的程序集（`*.dll`）绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。默认按当前游戏版本（`Version.txt`）解析；`version` 可指定其他版本，`groupByVersion=true` 可按加载目录分组。
+
+> **原版内容包特殊响应**：解析到游戏本体内容包（原版 Core / 官方 DLC，`source=Game`，如 `Core`、`ludeon.rimworld`）时，不再按 mod 加载目录解析，直接返回 `kind="game_content_pack"` 的特殊响应：含 `mod`（`source=Game`）、`gameVersion`、`note`（说明文案）、`managedDir`（游戏托管程序集目录，如 `<游戏目录>/RimWorldWin64_Data/Managed`）、`assemblyFile`（主程序集 `Assembly-CSharp.dll`）、`assemblies`（Managed 目录下全部 `*.dll` 绝对路径，排序）与 `count`；不返回 `resolvedVersion`/`groups`（内容包不通过 mod 加载目录加载程序集，游戏本体代码位于 `managedDir`）。
 
 返回字段（`data` 内）：
 
@@ -184,7 +190,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `mod` | object | 命中的 mod 信息（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
 | `gameVersion` | object | 游戏版本信息（同 `get_game_info` 的 `gameVersion`） |
-| `resolvedVersion` | string | 实际解析的加载版本（如 `1.6`） |
+| `resolvedVersion` | string | 实际解析的加载版本（如 `1.6`）；原版特殊响应省略 |
 | `assemblies` | string[] | 将加载的程序集（`*.dll`）绝对路径列表 |
 | `count` | int | 程序集数量 |
 | `groups` | object[] | `groupByVersion=true` 时返回（默认省略），见下 |

@@ -457,4 +457,82 @@ public class ToolsTests : IDisposable
         Assert.Equal("error", xdoc.RootElement.GetProperty("status").GetString());
         Assert.Equal("invalid_xpath", xdoc.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
+
+    [Fact]
+    public void ListModsAndGetModAssemblies_IncludeGameContentPacks()
+    {
+        var gameDir = _temp.CreateDir("game-gp");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+        WriteMod(gameDir, "ModA", "Author.A", "A");
+        // 游戏本体内容包 Core。
+        var coreDir = Path.Combine(gameDir, "Data", "Core");
+        Directory.CreateDirectory(Path.Combine(coreDir, "About"));
+        File.WriteAllText(Path.Combine(coreDir, "About", "About.xml"),
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModMetaData>
+              <name>Core</name>
+              <packageId>ludeon.rimworld</packageId>
+            </ModMetaData>
+            """);
+        _temp.CreateFileIn(gameDir, "Config/ModsConfig.xml",
+            "<ModsConfigData><activeMods><li>ludeon.rimworld</li><li>Author.A</li></activeMods></ModsConfigData>");
+        // 游戏本体 Managed 目录（托管代码所在）。
+        var managedDir = Path.Combine(gameDir, "RimWorldWin64_Data", "Managed");
+        Directory.CreateDirectory(managedDir);
+        foreach (var dll in new[] { "Assembly-CSharp.dll", "UnityEngine.CoreModule.dll" })
+            File.WriteAllText(Path.Combine(managedDir, dll), "dummy");
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UserDataDirOverride = Path.Combine(_temp.Path, "no-user-data"),
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var services = new ServiceCollection();
+        services.AddSingleton(options);
+        services.AddSingleton<RimworldLocator>();
+        services.AddSingleton<ModCatalogService>();
+        using var provider = services.BuildServiceProvider();
+        ServiceLocator.SetTestProvider(provider);
+        try
+        {
+            // list_mods 默认（激活模式）包含原版 Core。
+            var listJson = ListModsTool.ListMods();
+            using var ldoc = JsonDocument.Parse(listJson);
+            var ldata = ldoc.RootElement.GetProperty("data");
+            var pkgIds = ldata.GetProperty("mods").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.Contains("ludeon.rimworld", pkgIds);
+            Assert.Contains("Author.A", pkgIds);
+
+            // verbose 模式：Core 的 source=Game、directoryName=Core、isActive=true。
+            var verboseJson = ListModsTool.ListMods(includeInactive: true, verbose: true);
+            using var vdoc = JsonDocument.Parse(verboseJson);
+            var vdata = vdoc.RootElement.GetProperty("data");
+            var core = vdata.GetProperty("mods").EnumerateArray()
+                .Single(m => m.GetProperty("packageId").GetString() == "ludeon.rimworld");
+            Assert.Equal("Game", core.GetProperty("source").GetString());
+            Assert.Equal("Core", core.GetProperty("directoryName").GetString());
+            Assert.True(core.GetProperty("isActive").GetBoolean());
+
+            // get_mod_assemblies：原版内容包直接返回特殊响应（kind=game_content_pack），程序集取自游戏 Managed 目录。
+            var asmJson = GetModAssembliesTool.GetModAssemblies("Core");
+            using var adoc = JsonDocument.Parse(asmJson);
+            Assert.Equal("ok", adoc.RootElement.GetProperty("status").GetString());
+            var adata = adoc.RootElement.GetProperty("data");
+            Assert.Equal("game_content_pack", adata.GetProperty("kind").GetString());
+            Assert.Equal("Game", adata.GetProperty("mod").GetProperty("source").GetString());
+            Assert.Equal(managedDir, adata.GetProperty("managedDir").GetString());
+            Assert.Equal("Assembly-CSharp.dll", adata.GetProperty("assemblyFile").GetString());
+            Assert.Equal(2, adata.GetProperty("count").GetInt32());
+            var asmNames = adata.GetProperty("assemblies").EnumerateArray()
+                .Select(e => Path.GetFileName(e.GetString()!)).OrderBy(x => x).ToList();
+            Assert.Equal(new[] { "Assembly-CSharp.dll", "UnityEngine.CoreModule.dll" }, asmNames);
+        }
+        finally
+        {
+            ServiceLocator.SetTestProvider(_provider);
+        }
+    }
 }

@@ -786,6 +786,46 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           f"db={format_bytes(data2.get('databaseSizeBytes'))} "
           f"阶段[{format_timings(data2)}] 墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
 
+    # --- 原版内容包（source=Game）冒烟：search_mods / list_mods / get_mod_assemblies ---
+    # 原版 Core 与官方 DLC 与 mod 形式相同，三者均应按名称解析到游戏本体内容包。
+    (sm, ms_sm) = measure('search_mods(query="core", limit=20) 含原版内容包', perf,
+                          lambda: ok(call_tool(client, "search_mods",
+                                               {"query": "core", "limit": 20}), "search_mods"))
+    core_hit = next((r for r in (sm.get("mods") or [])
+                     if r.get("source") == "Game" and r.get("directoryName") == "Core"), None)
+    check(core_hit is not None, "search_mods(core) 应命中原版 Core（source=Game）")
+    check(str(core_hit.get("packageId")).lower() == "ludeon.rimworld",
+          f"Core 的 packageId 应为 ludeon.rimworld（忽略大小写），实际: {core_hit.get('packageId')}")
+    check(core_hit.get("matchScore") == 100, f"目录名精确匹配 Core 得分应为 100，实际: {core_hit.get('matchScore')}")
+    print(f"[ok] search_mods(query=core) 命中原版 Core（source=Game, packageId={core_hit['packageId']}）耗时={ms_sm:.0f}ms")
+
+    (lm, ms_lm) = measure("list_mods(includeInactive, verbose) 含原版内容包", perf,
+                          lambda: ok(call_tool(client, "list_mods",
+                                               {"includeInactive": True, "verbose": True}), "list_mods"))
+    game_packs = [m for m in (lm.get("mods") or []) if m.get("source") == "Game"]
+    check(any(str(m.get("packageId")).lower() == "ludeon.rimworld" for m in game_packs),
+          "list_mods 应包含原版 Core（ludeon.rimworld, source=Game）")
+    check(game_packs and all(m.get("directoryName") and m.get("path") for m in game_packs),
+          "list_mods 的游戏内容包条目应含 directoryName 与 path")
+    print(f"[ok] list_mods 含 {len(game_packs)} 个游戏本体内容包（source=Game），耗时={ms_lm:.0f}ms")
+
+    (am, ms_am) = measure('get_mod_assemblies(mod="Core") 原版特殊响应', perf,
+                          lambda: ok(call_tool(client, "get_mod_assemblies", {"mod": "Core"}),
+                                     "get_mod_assemblies"))
+    check(am.get("kind") == "game_content_pack",
+          f"get_mod_assemblies(Core) 应返回 kind=game_content_pack，实际: {am.get('kind')}")
+    check(am.get("mod", {}).get("source") == "Game", "特殊响应的 mod.source 应为 Game")
+    check(am.get("managedDir") and os.path.isdir(am["managedDir"]),
+          f"特殊响应应含存在的 managedDir，实际: {am.get('managedDir')}")
+    check(am.get("assemblyFile") == "Assembly-CSharp.dll",
+          f"特殊响应 assemblyFile 应为 Assembly-CSharp.dll，实际: {am.get('assemblyFile')}")
+    asm_paths = am.get("assemblies") or []
+    check(any(Path(p).name == "Assembly-CSharp.dll" for p in asm_paths),
+          f"特殊响应 assemblies 应含 Assembly-CSharp.dll，实际: {asm_paths[:5]}")
+    check(am.get("count") == len(asm_paths), "特殊响应 count 应与 assemblies 长度一致")
+    print(f"[ok] get_mod_assemblies(Core) kind=game_content_pack managedDir={am['managedDir']} "
+          f"assemblies={am['count']} 个 耗时={ms_am:.0f}ms")
+
     if test_inactive:
         # --- 含未激活内容测试（性能优化：整个流程仅保留一次含未激活构建）---
         # 注：includeInactive↔仅激活 相互切换均为全量/文件级增量重建（指纹不同），无法重复做

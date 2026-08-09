@@ -80,6 +80,15 @@ public class ModCatalogService
                 hints: new[] { new ToolErrorHint("list_mods", new { }, "查看所有 mod 的 directoryName，改用目录名重新查询") });
         }
 
+        // 游戏本体内容包（原版 Core / 官方 DLC）：目录名与包名均可解析；mod 匹配优先，内容包兜底。
+        var gamePacks = GetGameContentPackRecords();
+        var gameDirMatch = gamePacks.FirstOrDefault(p =>
+            string.Equals(p.DirectoryName, identifier, StringComparison.OrdinalIgnoreCase));
+        if (gameDirMatch != null) return gameDirMatch;
+        var gamePkgMatch = gamePacks.FirstOrDefault(p =>
+            string.Equals(p.PackageId, identifier, StringComparison.OrdinalIgnoreCase));
+        if (gamePkgMatch != null) return gamePkgMatch;
+
         // 无匹配：给出相近候选。
         var candidates = catalog.Mods
             .Where(m => (m.PackageId?.Contains(identifier, StringComparison.OrdinalIgnoreCase) ?? false)
@@ -172,6 +181,22 @@ public class ModCatalogService
         return packs
             .OrderBy(p => ContentPackDisplayRank(p.DirectoryName))
             .ThenBy(p => p.DirectoryName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>将游戏本体内容包（原版 Core 与官方 DLC）转换为与 mod 相同的记录形式（Source=Game），供统一搜索与列表使用。</summary>
+    public List<ModRecord> GetGameContentPackRecords()
+    {
+        return GetGameContentPacks()
+            .Select(p => new ModRecord
+            {
+                PackageId = p.PackageId,
+                Name = p.Name,
+                DirectoryName = p.DirectoryName,
+                Source = ModSource.Game,
+                ModPath = p.RootPath,
+                WorkshopId = null
+            })
             .ToList();
     }
 
@@ -351,7 +376,8 @@ public class ModCatalogService
         => string.IsNullOrEmpty(mod.PackageId) || GetCatalog().ActivePackageIds.Contains(mod.PackageId);
 
     /// <summary>
-    /// 按名称（包名 packageId / 目录名 directoryName）或正则表达式搜索 mod，按匹配程度排序。
+    /// 按名称（包名 packageId / 目录名 directoryName）或正则表达式搜索 mod 及游戏本体内容包（原版 Core 与官方 DLC），按匹配程度排序。
+    /// 游戏内容包与 mod 形式相同，以 Source=Game 纳入统一搜索。
     /// </summary>
     public (List<ModMatch> Items, int Total) SearchMods(string query, bool useRegex, int limit)
     {
@@ -360,6 +386,7 @@ public class ModCatalogService
 
         var catalog = GetCatalog();
         var results = new List<ModMatch>();
+        var pool = catalog.Mods.Concat(GetGameContentPackRecords());
 
         if (useRegex)
         {
@@ -374,7 +401,7 @@ public class ModCatalogService
                     hints: new[] { new ToolErrorHint("search_mods", new { regex = false, query }, "关闭 regex 按普通文本匹配") });
             }
 
-            foreach (var m in catalog.Mods)
+            foreach (var m in pool)
             {
                 var score = 0;
                 if (m.PackageId != null && regex.IsMatch(m.PackageId)) score = Math.Max(score, 50);
@@ -384,7 +411,7 @@ public class ModCatalogService
         }
         else
         {
-            foreach (var m in catalog.Mods)
+            foreach (var m in pool)
             {
                 var score = ScoreMod(m, query);
                 if (score > 0) results.Add(new ModMatch(m, score, IsActive(m)));

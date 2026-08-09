@@ -3,7 +3,9 @@ namespace RimworldDataServer.Services;
 public enum ModSource
 {
     Local,
-    Workshop
+    Workshop,
+    /// <summary>游戏本体内容包（原版 Core 与官方 DLC）。</summary>
+    Game
 }
 
 /// <summary>一条已扫描的 mod 记录。</summary>
