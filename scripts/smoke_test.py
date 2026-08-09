@@ -864,7 +864,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(isinstance(d.get("parentChain"), list) and len(d["parentChain"]) > 0, "parentChain 应非空")
     check(isinstance(d.get("inheritanceDepth"), int), "inheritanceDepth 应为整数")
     check(d.get("mod", {}).get("packageId"), "应返回来源 mod 的 packageId")
-    check(d.get("file") and d.get("filePath"), "应返回 file 与 filePath")
+    check(d.get("filePath"), "应返回 filePath")
     check(isinstance(d.get("patchCount"), int) and isinstance(d.get("typeLevelPatchCount"), int), "patchCount 应为整数")
     check(d.get("xml") and "<ThingDef" in d["xml"], "xml 应为合并后的完整 Def XML")
     print(f"[ok] get_def_data(defName={KNOWN_DEF}) parentName={d['parentName']} "
@@ -965,10 +965,10 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                            {"query": "OK", "language": "English"}), "find_translation(keyed)"))
     check(k["totalMatches"] >= 1, "English Keyed 中应能匹配到 OK")
     km = k["matches"][0]
-    check(km.get("key") and km.get("file") and km.get("filePath") and km.get("mod", {}).get("packageId"),
-          "find_translation 条目应含 key/file/filePath/mod")
+    check(km.get("key") and km.get("filePath") and km.get("mod", {}).get("packageId"),
+          "find_translation 条目应含 key/filePath/mod")
     print(f"[ok] find_translation(OK) kind={k.get('kind')} totalMatches={k['totalMatches']} 首条 key={km['key']} "
-          f"file={km['file']} 耗时={ms:.0f}ms")
+          f"filePath={km['filePath']} 耗时={ms:.0f}ms")
 
     # find_translation：DefInjected 注入翻译（defInjected=true；用激活语言。部分安装的默认语言可能只有
     # 少量 DefInjected，故命中数不强制 >=1，仅在有匹配时校验字段）。
@@ -996,7 +996,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(tkm.get("filePath") and ".tar!/" in tkm["filePath"],
           "tar 语言条目 filePath 应包含 .tar!/ 虚拟路径标记")
     print(f"[ok] find_translation(转至事件发生地点, Simplified Chinese) total={tar_k['totalMatches']} "
-          f"file={tkm.get('file')} 耗时={ms_tar:.0f}ms")
+          f"filePath={tkm.get('filePath')} 耗时={ms_tar:.0f}ms")
 
     # get_def_data：注入翻译（injectTranslation=true，language=English → 应成功并返回 translationLanguage）。
     (di, ms) = measure(f"get_def_data(defName={KNOWN_DEF}, injectTranslation=true)", perf,

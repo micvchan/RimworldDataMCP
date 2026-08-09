@@ -45,7 +45,6 @@ public static class GetDefPatchesTool
                         source = p.Pack.Kind,
                         path = p.Pack.RootPath
                     },
-                    file = p.File,
                     filePath = p.FilePath,
                     xml = p.RawXml
                 })

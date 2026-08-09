@@ -74,7 +74,6 @@ public static class GetDefTemplateTool
                         source = t.Pack.Kind,
                         path = t.Pack.RootPath
                     },
-                    file = t.File,
                     filePath = t.FilePath,
                     xml = t.RawXml
                 })
@@ -96,7 +95,6 @@ public static class GetDefTemplateTool
             source = d.Pack.Kind,
             path = d.Pack.RootPath
         },
-        file = d.File,
         filePath = d.FilePath,
         xml = d.RawXml
     };

@@ -68,7 +68,6 @@ public static class GetDefDataTool
                     source = def.Pack.Kind,
                     path = def.Pack.RootPath
                 },
-                file = def.File,
                 filePath = def.FilePath,
                 patchCount = patches.DefNameLevelCount,
                 typeLevelPatchCount = patches.TypeLevelCount,
@@ -80,7 +79,6 @@ public static class GetDefDataTool
                         directoryName = s.Pack.DirectoryName,
                         source = s.Pack.Kind,
                         path = s.Pack.RootPath,
-                        file = s.File,
                         filePath = s.FilePath,
                         loadOrder = s.Pack.LoadOrder
                     })

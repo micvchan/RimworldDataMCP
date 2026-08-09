@@ -172,7 +172,6 @@ public class DefToolsTests : IDisposable
         Assert.Equal("Local", mod.GetProperty("source").GetString());
         Assert.EndsWith("ModA", mod.GetProperty("path").GetString()!, StringComparison.OrdinalIgnoreCase);
 
-        Assert.Equal("Defs/Override.xml", data.GetProperty("file").GetString());
         Assert.EndsWith("Override.xml", data.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
 
         // 补丁数：defName 级 1（PatchOperationAdd 谓词）、类型级 1（Defs/ThingDef 无谓词）。
@@ -187,7 +186,7 @@ public class DefToolsTests : IDisposable
         Assert.Equal(0, sources[0].GetProperty("loadOrder").GetInt32());
         Assert.Equal("Author.ModA", sources[1].GetProperty("packageId").GetString());
         Assert.Equal(1, sources[1].GetProperty("loadOrder").GetInt32());
-        Assert.True(sources[1].TryGetProperty("file", out _));
+        Assert.True(sources[1].TryGetProperty("filePath", out _));
 
         // 继承合并后的 XML：自身 label、父 statBases（标量继承）、comps 追加（父 c1 + 子 m1）。
         var xml = data.GetProperty("xml").GetString()!;
@@ -237,7 +236,6 @@ public class DefToolsTests : IDisposable
         Assert.Equal("ThingDef", t.GetProperty("type").GetString());
         Assert.True(t.GetProperty("isAbstract").GetBoolean());
         Assert.Equal("ludeon.rimworld", t.GetProperty("mod").GetProperty("packageId").GetString());
-        Assert.Equal("Defs/Base.xml", t.GetProperty("file").GetString());
         Assert.EndsWith("Base.xml", t.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         // Name-only 模板无 defName → 字段省略。
         Assert.False(t.TryGetProperty("defName", out _));
@@ -266,7 +264,7 @@ public class DefToolsTests : IDisposable
         var core = data.GetProperty("templates")[0];
         Assert.Equal("MeleeWeapon_Knife", core.GetProperty("defName").GetString());
         Assert.Equal("ludeon.rimworld", core.GetProperty("mod").GetProperty("packageId").GetString());
-        Assert.Equal("Defs/Weapons.xml", core.GetProperty("file").GetString());
+        Assert.EndsWith($"Defs{System.IO.Path.DirectorySeparatorChar}Weapons.xml", core.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         // 纯 Def（无 Name 属性）→ name 字段省略。
         Assert.False(core.TryGetProperty("name", out _));
 
@@ -383,7 +381,6 @@ public class DefToolsTests : IDisposable
         Assert.Single(p0.GetProperty("xpaths").EnumerateArray());
         Assert.Equal("Defs/ThingDef[defName=\"MeleeWeapon_Knife\"]/statBases", p0.GetProperty("xpaths")[0].GetString());
         Assert.Equal("ludeon.rimworld", p0.GetProperty("mod").GetProperty("packageId").GetString());
-        Assert.Equal("Patches/CorePatch.xml", p0.GetProperty("file").GetString());
         Assert.EndsWith("CorePatch.xml", p0.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("PatchOperationAdd", p0.GetProperty("xml").GetString()!);
 

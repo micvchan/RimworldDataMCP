@@ -293,7 +293,7 @@ public class LocalizationTests : LocalizationTestBase
         Assert.Equal("label", m0.GetProperty("field").GetString());
         Assert.Equal("Knife (EN)", m0.GetProperty("value").GetString());
         Assert.Equal(100, m0.GetProperty("matchScore").GetInt32());
-        Assert.EndsWith("DefInjected/ThingDef/MeleeWeapon_Knife.xml", m0.GetProperty("file").GetString()!, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith($"DefInjected{System.IO.Path.DirectorySeparatorChar}ThingDef{System.IO.Path.DirectorySeparatorChar}MeleeWeapon_Knife.xml", m0.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         en.Dispose();
 
         // 中文：value 包含命中（25 分）。

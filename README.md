@@ -275,7 +275,6 @@ dotnet build RimworldDataServer.slnx -c Release
 | `parentChain` | string[] | 祖先链（最根祖先在前） |
 | `inheritanceDepth` | int | ParentName 跳数 |
 | `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
-| `file` | string | 相对文件路径 |
 | `filePath` | string | 文件绝对路径 |
 | `patchCount` | int | defName 精确命中的补丁操作数 |
 | `typeLevelPatchCount` | int | 类型级命中数 |
@@ -320,7 +319,6 @@ dotnet build RimworldDataServer.slnx -c Release
 | `type` | string | 类型 |
 | `isAbstract` | boolean | 是否抽象 |
 | `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
-| `file` | string | 相对文件路径 |
 | `filePath` | string | 文件绝对路径 |
 | `xml` | string | 继承前原始 XML |
 
@@ -405,7 +403,6 @@ dotnet build RimworldDataServer.slnx -c Release
 | `xpaths` | string[] | 该操作含有的全部 xPath（含 Sequence/Conditional 嵌套） |
 | `matchLevel` | string | `defName` / `type` |
 | `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
-| `file` | string | 相对文件路径 |
 | `filePath` | string | 文件绝对路径 |
 | `xml` | string | 完整操作 XML |
 
@@ -536,7 +533,6 @@ dotnet build RimworldDataServer.slnx -c Release
 | `language` | string | 语言（friendlyNameEnglish） |
 | `isPlaceholder` | boolean | 是否为占位符 |
 | `line` | int | 所在文件行号 |
-| `file` | string | 相对文件路径 |
 | `filePath` | string | 文件绝对路径 |
 | `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
 | `matchScore` | int | 匹配度（见上文评分规则） |
@@ -576,7 +572,7 @@ dotnet build RimworldDataServer.slnx -c Release
 - **语言发现**：按游戏优先顺序扫描（内容包加载顺序 × 加载目录优先级，同 mod 同语言目录名去重）。同一语言可对应多种目录名——目录名或其去括号名与既有语言的任一名称双向一致即并入，`list_languages` 按 friendlyNameEnglish 去重。
 - **合并覆盖**：Keyed/DefInjected 按遍历顺序合并，后加载 mod 覆盖（复刻 `SetOrAdd`）。
 - **对外标识**：语言统一使用 friendlyNameEnglish（`LanguageInfo.xml` 缺失时由 folderName 派生）；激活语言读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，翻译缺省回退默认语言 English 再回退原始值。
-- **翻译注入**：`get_def_data`（`injectTranslation=true`）与 `search_defs` 的 label/description 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用；`find_translation` 返回的 `file`/`filePath` 为该条翻译所在文件（Keyed 为键值对文件，DefInjected 为注入文件）。
+- **翻译注入**：`get_def_data`（`injectTranslation=true`）与 `search_defs` 的 label/description 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用；`find_translation` 返回的 `filePath` 为该条翻译所在文件（Keyed 为键值对文件，DefInjected 为注入文件）。
 
 ## 开发
 
