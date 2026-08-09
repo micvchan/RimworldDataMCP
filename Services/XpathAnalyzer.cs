@@ -153,6 +153,9 @@ public sealed class XpathAnalyzer
     /// <summary>统一 &lt;Defs&gt; 文档。</summary>
     public XmlDocument Document => _document;
 
+    /// <summary>已求值并记忆化的唯一 xpath 数（recompute 阶段观测去重效果）。</summary>
+    public int MatchCount => _matchCache.Count;
+
     /// <summary>类型（忽略大小写）→ 该类型全部 defName（文档内 def 根节点）。</summary>
     public IReadOnlyDictionary<string, HashSet<string>> DefNamesByType => _defNamesByType;
 

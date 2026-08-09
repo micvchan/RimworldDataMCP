@@ -35,6 +35,19 @@ public sealed class DefCatalogService
         _cacheStore = cacheStore;
     }
 
+    /// <summary>阶段级性能日志观察者（测试可注入以实时接收进度行；写 stderr 不干扰 MCP stdout
+    /// JSON-RPC）。冒烟测试/真实环境性能测试挂起或超时时，可用 [perf] 行定位到具体阶段
+    /// （discover/parse/index/recompute/cacheWrite/total）。</summary>
+    public Action<string>? PerfSink { get; set; }
+
+    private void Perf(string message)
+    {
+        // 始终写 stderr：stderr 在 dotnet test -v n 下实时透传，进度可见；测试也可经 PerfSink 额外订阅。
+        var line = $"[perf] {DateTime.Now:HH:mm:ss.fff} {message}";
+        Console.Error.WriteLine(line);
+        PerfSink?.Invoke(line);
+    }
+
     /// <summary>内存缓存键 = 版本 + includeInactive（查询固定走「仅激活」键，避免复用含未激活内容的构建结果）。</summary>
     private static string DbCacheKey(string versionKey, bool includeInactive)
         => includeInactive ? versionKey + "#inactive" : versionKey;
@@ -54,7 +67,9 @@ public sealed class DefCatalogService
         lock (_gate)
         {
             var timings = new BuildTimings();
+            Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
+            Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count}");
             var versionKey = discovery.VersionKey;
             _lastParsedFiles = null;
             var sw = Stopwatch.StartNew();
@@ -69,7 +84,9 @@ public sealed class DefCatalogService
                 // 丢弃内存缓存 → 全量构建 → 重写缓存文件。
                 _databases.Remove(DbCacheKey(versionKey, includeInactive));
                 (db, _) = BuildFromDiscovery(discovery, timings);
+                Perf($"cacheWrite start（forceRefresh 全量）");
                 timings.Measure(ref timings.CacheWriteMs, () => { _cacheStore?.WriteFull(versionKey, db, activeModsKnown); });
+                Perf($"cacheWrite done {timings.CacheWriteMs}ms");
                 updateMode = "full";
                 _lastParsedFiles = AllFileKeys(discovery);
             }
@@ -96,20 +113,24 @@ public sealed class DefCatalogService
                         if (!filesChanged && !packOrderChanged && !activeOrderChanged)
                         {
                             // cache-hit：指纹完全一致，不解析任何文件，直接从行重建。
+                            Perf("cacheRead start（cache-hit）");
                             var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
                             db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
                                 recomputePatchMatches: false));
+                            Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（cache-hit）");
                             updateMode = "cache-hit";
                             _lastParsedFiles = null;
                         }
                         else if (!filesChanged)
                         {
                             // 索引级更新：仅内容包集合/顺序或 activeOrder 变化，不解析 XML。
+                            Perf("cacheRead start（索引级更新）");
                             var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
                             db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
                                 recomputePatchMatches: false));
+                            Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（索引级更新）");
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.UpdateContentPacksAndMeta(versionKey, db, activeModsKnown, "incremental"));
                             updateMode = "incremental";
                             _lastParsedFiles = null;
@@ -120,11 +141,13 @@ public sealed class DefCatalogService
                             // changed 补丁由 ParseFiles 产生空关联，须按全量 defs 重算（recompute=true），
                             // 并重写持久化补丁索引（ApplyFileChanges 写入的是空关联）。
                             var (changes, languages) = BuildFileChanges(discovery, diff, timings);
+                            Perf($"parse done {timings.ParseMs}ms changes={changes.Count}（文件级增量）");
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(versionKey, changes, languages));
                             var rows = timings.Measure(ref timings.CacheReadMs, () => _cacheStore.ReadAllRows(versionKey));
                             db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(versionKey, discovery.Packs, rows.Defs.ToArray(), rows.Templates.ToArray(),
                                 rows.Patches.ToArray(), discovery.Fingerprint, discovery.InstalledOrActive, rows.Localization,
                                 recomputePatchMatches: true));
+                            Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（文件级增量，recompute）");
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildPatchIndex(versionKey, db.Patches));
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.RebuildFts(versionKey, db.EffectiveDefs));
                             if (packOrderChanged || activeOrderChanged)
@@ -166,6 +189,9 @@ public sealed class DefCatalogService
             sw.Stop();
             _databases[DbCacheKey(versionKey, includeInactive)] = db;
             foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
+            Perf($"initialize done updateMode={updateMode} totalMs={sw.ElapsedMilliseconds} defCount={db.Stats.DefCount} "
+                 + $"timings[discover={timings.DiscoverMs} parse={timings.ParseMs} index={timings.IndexMs} "
+                 + $"cacheRead={timings.CacheReadMs} cacheWrite={timings.CacheWriteMs} diff={timings.DiffMs}]");
 
             return new DefDatabaseState
             {
@@ -1569,6 +1595,11 @@ public sealed class DefCatalogService
             // 并行求值补丁相关性：Match 按 xpath 记忆化（文档构造后不可变，只读并发安全），
             // 相同 xpath 只求值一次；各补丁仅写自己的关联集合，互不共享状态。
             analyzer = new XpathAnalyzer(ToAnalyzerNodes(defs, templates));
+            var patchCount = patches.Length;
+            var recomputeSw = System.Diagnostics.Stopwatch.StartNew();
+            long completed = 0;
+            const int ProgressStep = 2000; // 每 2000 个补丁输出一次进度，定位挂起阶段
+            Perf($"recompute start patches={patchCount}");
             Parallel.ForEach(patches, patch =>
             {
                 patch.MatchedDefNames.Clear();
@@ -1583,7 +1614,12 @@ public sealed class DefCatalogService
                     if (!typeLevel) patch.MatchedDefNames.UnionWith(r.DefNames);
                     patch.MatchedTypes.UnionWith(r.Types);
                 }
+                var done = Interlocked.Increment(ref completed);
+                if (done == patchCount || done % ProgressStep == 0)
+                    Perf($"recompute progress {done}/{patchCount} elapsed={recomputeSw.ElapsedMilliseconds}ms cache={analyzer.MatchCount}");
             });
+            recomputeSw.Stop();
+            Perf($"recompute done {recomputeSw.ElapsedMilliseconds}ms uniqueXpaths={analyzer.MatchCount} patches={patchCount}");
         }
 
         // 1. 继承注册：def 与模板统一按 (pack loadOrder, file, seq) 排序；同节点（def+模板）共享 seq，def 在前。
@@ -1917,10 +1953,12 @@ public sealed class DefCatalogService
     {
         timings ??= new BuildTimings();
         var parsed = timings.Measure(ref timings.ParseMs, () => ParseFiles(discovery, discovery.Fingerprint.Files));
+        Perf($"parse done {timings.ParseMs}ms defs={parsed.Defs.Count} templates={parsed.Templates.Count} patches={parsed.Patches.Count} languages={parsed.Localization.Languages.Count}");
         var db = timings.Measure(ref timings.IndexMs, () => BuildDefDatabase(discovery.VersionKey, discovery.Packs,
             parsed.Defs.ToArray(), parsed.Templates.ToArray(), parsed.Patches.ToArray(),
             discovery.Fingerprint, discovery.InstalledOrActive, parsed.Localization,
             recomputePatchMatches: true));
+        Perf($"index done {timings.IndexMs}ms defCount={db.Stats.DefCount}（全量，recompute）");
         foreach (var def in db.Defs) _defOwners.TryAdd(def, db);
         return (db, discovery.ActiveModsKnown);
     }

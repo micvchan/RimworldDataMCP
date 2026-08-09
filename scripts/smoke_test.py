@@ -651,10 +651,11 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         # 注：不采用「从仅激活缓存做文件级增量」——本机未激活 mod 文件达 3 万+，增量重建
         # （逐文件删/插 + 重算索引）当前耗时远超全量构建，故此处直接 forceRefresh 全量构建。
         # 构建后 SQLite 缓存即含未激活内容；随后查询仍应只返回已激活内容（隔离验证）。
+        # 超时 90s：C# 侧性能测试同样以 90s 为看门狗；挂起时服务端 [perf] 阶段日志定位具体阶段。
         (inc, ms_inc) = measure("includeInactive 构建（含未激活）", perf,
                                 lambda: ok(call_tool(client, "initialize_def_database",
                                                      {"includeInactive": True, "forceRefresh": True,
-                                                      "verbose": True}, timeout=180),
+                                                      "verbose": True}, timeout=90),
                                            "initialize_def_database(includeInactive=true)"))
         inc_count = inc["defCount"]
         # includeInactive=true 构建后立即查询：查询路径应仍只返回已激活内容（不泄漏未激活 mod）。
@@ -977,12 +978,16 @@ def run_real_smoke(exe: Path, game_dir: str | None, workshop_dir: str | None,
     except CheckFailed as ex:
         print(f"\n真实环境冒烟测试失败 ✗: {ex}", file=sys.stderr)
         if stderr_lines:
+            print("--- 服务器 stderr [perf] 阶段日志（挂起/超时时定位耗时阶段）---", file=sys.stderr)
+            print("\n".join(l for l in stderr_lines if "[perf]" in l) or "（无 [perf] 日志）", file=sys.stderr)
             print("--- 服务器 stderr（最近 20 行）---", file=sys.stderr)
             print("\n".join(stderr_lines[-20:]), file=sys.stderr)
         return 1
     except Exception as ex:
         print(f"\n真实环境冒烟测试异常 ✗: {ex!r}", file=sys.stderr)
         if stderr_lines:
+            print("--- 服务器 stderr [perf] 阶段日志（挂起/超时时定位耗时阶段）---", file=sys.stderr)
+            print("\n".join(l for l in stderr_lines if "[perf]" in l) or "（无 [perf] 日志）", file=sys.stderr)
             print("--- 服务器 stderr（最近 20 行）---", file=sys.stderr)
             print("\n".join(stderr_lines[-20:]), file=sys.stderr)
         return 1
