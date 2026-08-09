@@ -290,7 +290,8 @@ dotnet build RimworldDataServer.slnx -c Release
 | `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索原始节点（true 时忽略 regex/type） |
 | `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
 | `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
-| `limit` | `10` | 返回条数上限（1–100） |
+| `limit` | `10` | 返回条数上限（0=全部，实际最大 50） |
+| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 
 错误码：`invalid_regex`（正则无效）、`invalid_xpath`（xpath 无效）、`mod_not_found`（`mod` 无匹配）、`invalid_version`、`game_version_unknown`。
@@ -302,14 +303,15 @@ dotnet build RimworldDataServer.slnx -c Release
 - defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
 - 类型级（`includeTypeLevel=true` 时返回，无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`。
 
-每个补丁条目返回：`operation`（操作类名，如 `PatchOperationAdd`）、`xpaths`（该操作含有的全部 xPath，含 Sequence/Conditional 嵌套）、`matchLevel`、来源 mod、`file`/`filePath`、`xml`（完整操作 XML）。
+每个补丁条目返回：`operation`（操作类名，如 `PatchOperationAdd`）、`xpaths`（该操作含有的全部 xPath，含 Sequence/Conditional 嵌套）、`matchLevel`、来源 mod、`file`/`filePath`、`xml`（完整操作 XML）。响应另含 `defName`、`type`、`total`、`defNameLevelCount`、`typeLevelCount`。
 
 参数：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `defName` | — | Def 名称（必填） |
-| `limit` | `5` | 返回条数上限（1–50） |
+| `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
+| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `includeTypeLevel` | `false` | 是否额外返回类型级补丁 |
 | `version` | `current` | 目标版本 |
 
@@ -327,7 +329,7 @@ dotnet build RimworldDataServer.slnx -c Release
 { "status": "ok", "data": {
   "count": 1, "totalMatches": 1,
   "results": [{ "defName": "MeleeWeapon_Knife", "type": "ThingDef", "label": "knife",
-                "description": "...", "packageId": "ludeon.rimworld", "matchScore": 100 }] } }
+                "packageId": "ludeon.rimworld", "matchScore": 100 }] } }
 ```
 
 参数：
@@ -339,7 +341,8 @@ dotnet build RimworldDataServer.slnx -c Release
 | `xpath` | `false` | 是否把 `query` 作为 XPath 1.0 表达式检索 Def（true 时忽略 regex/type/language） |
 | `type` | `null` | Def 类型过滤（`xpath=true` 时忽略） |
 | `mod` | `null` | 来源过滤（包名 packageId 或目录名 directoryName；`xpath=true` 时仍生效，后置过滤） |
-| `limit` | `10` | 返回条数上限（1–100） |
+| `limit` | `10` | 返回条数上限（0=全部，实际最大 50） |
+| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 | `language` | `active` | 搜索所用语言（friendlyNameEnglish；`xpath=true` 时忽略） |
 
@@ -396,7 +399,8 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `query` | — | 搜索词（必填）：key 或 value 的子串/前缀/精确（大小写不敏感） |
 | `language` | `active` | 目标语言（friendlyNameEnglish）；默认激活语言 |
-| `limit` | `5` | 返回条数上限（1–50） |
+| `limit` | `5` | 返回条数上限（0=全部，最大 10000） |
+| `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 
 错误码：`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
