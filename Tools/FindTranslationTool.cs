@@ -46,6 +46,7 @@ public static class FindTranslationTool
                     kind = "defInjected",
                     count = result.Items.Count,
                     totalMatches = result.Total,
+                    remaining = Math.Max(0, result.Total - clampedOffset - result.Items.Count),
                     matches = result.Items.Select(m => new
                     {
                         kind = "defInjected",
@@ -70,6 +71,7 @@ public static class FindTranslationTool
                 kind = "keyed",
                 count = keyed.Items.Count,
                 totalMatches = keyed.Total,
+                remaining = Math.Max(0, keyed.Total - clampedOffset - keyed.Items.Count),
                 matches = keyed.Items.Select(m => new
                 {
                     kind = "keyed",

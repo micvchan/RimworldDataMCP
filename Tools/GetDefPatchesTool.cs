@@ -33,6 +33,7 @@ public static class GetDefPatchesTool
                 total = result.Total,
                 defNameLevelCount = result.DefNameLevelCount,
                 typeLevelCount = result.TypeLevelCount,
+                remaining = Math.Max(0, result.Total - clampedOffset - result.Patches.Count),
                 patches = result.Patches.Select(p => new
                 {
                     operation = p.Operation,

@@ -32,7 +32,8 @@ public static class SearchModsTool
                     matchScore = r.Score
                 }),
                 count = items.Count,
-                totalMatches = total
+                totalMatches = total,
+                remaining = Math.Max(0, total - items.Count)
             };
         });
     }

@@ -967,14 +967,17 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         check(item.get("matchLevel") in ("defName", "type"), "matchLevel 应为 defName/type")
         check(item.get("xml"), "补丁应含 xml")
     print(f"[ok] get_def_patches(defName={KNOWN_DEF}) total={p['total']} "
-          f"defName级={p['defNameLevelCount']} type级={p['typeLevelCount']} 耗时={ms:.0f}ms")
+          f"defName级={p['defNameLevelCount']} type级={p['typeLevelCount']} "
+          f"remaining={p.get('remaining')} 耗时={ms:.0f}ms")
 
     # --- search_defs：非正则（统一内存线性扫描路径）---
     (s, ms_sql) = measure('search_defs(query="knife") 非正则/内存', perf,
                           lambda: ok(call_tool(client, "search_defs", {"query": "knife"}), "search_defs"))
     check(s["totalMatches"] >= 1, f"搜索 knife 应至少 1 个匹配，实际: {s['totalMatches']}")
     check(any(r["defName"] == KNOWN_DEF for r in s["results"]), f"结果应含 {KNOWN_DEF}")
-    print(f"[ok] search_defs(query=knife) totalMatches={s['totalMatches']} 耗时={ms_sql:.0f}ms")
+    check(isinstance(s.get("remaining"), int) and 0 <= s["remaining"] <= s["totalMatches"],
+          f"search_defs remaining 应为 [0, totalMatches] 的整数，实际: {s.get('remaining')}")
+    print(f"[ok] search_defs(query=knife) totalMatches={s['totalMatches']} remaining={s['remaining']} 耗时={ms_sql:.0f}ms")
 
     # --- search_defs：正则（内存路径，与普通文本模式对比）---
     (s2, ms_re) = measure('search_defs(query="^Melee", regex=true) 正则/内存', perf,

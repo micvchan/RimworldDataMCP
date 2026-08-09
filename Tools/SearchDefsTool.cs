@@ -38,6 +38,7 @@ public static class SearchDefsTool
                     matchedTemplateCount = result.MatchedTemplateCount,
                     count = result.Defs.Count,
                     totalMatches = result.Total,
+                    remaining = Math.Max(0, result.Total - clampedOffset - result.Defs.Count),
                     results = result.Defs.Select(d =>
                     {
                         var (label, _) = catalog.GetTranslatedLabelAndDescription(d, version, language, includeInactive);
@@ -59,6 +60,7 @@ public static class SearchDefsTool
             {
                 count = searchResult.Items.Count,
                 totalMatches = searchResult.Total,
+                remaining = Math.Max(0, searchResult.Total - clampedOffset - searchResult.Items.Count),
                 results = searchResult.Items.Select(m =>
                 {
                     var (label, _) = catalog.GetTranslatedLabelAndDescription(m.Def, version, language, includeInactive);

@@ -419,6 +419,8 @@ public class DefToolsTests : IDisposable
         // 输出不回显输入参数（query/regex/type/mod 等），只含结果字段。
         Assert.Equal(4, data.GetProperty("count").GetInt32());
         Assert.Equal(4, data.GetProperty("totalMatches").GetInt32());
+        // 分页剩余条数：全部返回时 remaining=0。
+        Assert.Equal(0, data.GetProperty("remaining").GetInt32());
 
         var results = data.GetProperty("results");
         // 排序：defName 精确 100 > defName 包含 60（同分按 defName 字典序）> label 包含 30。

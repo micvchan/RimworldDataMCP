@@ -31,6 +31,7 @@ public static class ListDefsByTypeTool
             {
                 count = result.DefNames.Count,
                 total = result.Total,
+                remaining = Math.Max(0, result.Total - offset - result.DefNames.Count),
                 defNames = result.DefNames
             };
         });

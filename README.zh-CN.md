@@ -154,6 +154,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `mods` | object[] | 匹配的条目列表（见下） |
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
+| `remaining` | int | 剩余可翻页条数（`totalMatches - count`，最小 0） |
 
 `mods` 元素字段：
 
@@ -357,6 +358,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
+| `remaining` | int | 剩余可翻页条数（`totalMatches - offset - count`，最小 0） |
 | `matchedDefCount` | int | `xpath=true` 时命中的有效 Def 标识符数（去重，忽略大小写；文本/正则模式省略） |
 | `results` | object[] | 匹配结果列表（见下） |
 
@@ -404,6 +406,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `total` | int | 匹配补丁总数 |
 | `defNameLevelCount` | int | defName 级补丁数 |
 | `typeLevelCount` | int | 类型级补丁数 |
+| `remaining` | int | 剩余可翻页条数（`total - offset - count`，最小 0） |
 | `patches` | object[] | 补丁列表（见下） |
 
 `patches` 元素字段：
@@ -443,6 +446,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
+| `remaining` | int | 剩余可翻页条数（`totalMatches - offset - count`，最小 0） |
 | `matchedTemplateCount` | int | `xpath=true` 时命中的模板标识符数（去重，忽略大小写；文本/正则模式省略） |
 | `results` | object[] | 匹配结果列表（见下） |
 
@@ -483,6 +487,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `total` | int | 匹配总数 |
+| `remaining` | int | 剩余可翻页条数（`total - offset - count`，最小 0） |
 | `defNames` | string[] | defName 列表（忽略大小写排序） |
 
 参数：
@@ -508,6 +513,7 @@ dotnet build RimworldDataServer.slnx -c Release
 |---|---|---|
 | `count` | int | 本页条数 |
 | `total` | int | 类型总数 |
+| `remaining` | int | 剩余可翻页条数（`total - offset - count`，最小 0） |
 | `types` | string[] | Def 类型列表（忽略大小写去重并排序） |
 
 参数：
@@ -564,6 +570,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `kind` | string | 实际搜索类型（`keyed` / `defInjected`） |
 | `count` | int | 本页条数 |
 | `totalMatches` | int | 总匹配数 |
+| `remaining` | int | 剩余可翻页条数（`totalMatches - offset - count`，最小 0） |
 | `matches` | object[] | 匹配条目（见下） |
 
 `matches` 元素字段（`keyed` 含 `key`；`defInjected` 含 `defName`/`defType`/`field`，其余字段两种类型共有）：

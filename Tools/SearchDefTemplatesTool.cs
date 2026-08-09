@@ -37,6 +37,7 @@ public static class SearchDefTemplatesTool
                     matchedDefCount = result.MatchedDefCount,
                     count = result.Nodes.Count,
                     totalMatches = result.Total,
+                    remaining = Math.Max(0, result.Total - clampedOffset - result.Nodes.Count),
                     results = result.Nodes.Select(n => new
                     {
                         defName = n.DefName,
@@ -55,6 +56,7 @@ public static class SearchDefTemplatesTool
             {
                 count = searchResult.Items.Count,
                 totalMatches = searchResult.Total,
+                remaining = Math.Max(0, searchResult.Total - clampedOffset - searchResult.Items.Count),
                 results = searchResult.Items.Select(m => new
                 {
                     defName = m.Node.DefName,

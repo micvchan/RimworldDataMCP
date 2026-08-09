@@ -28,6 +28,7 @@ public static class ListDefTypesTool
             {
                 count = result.Types.Count,
                 total = result.Total,
+                remaining = Math.Max(0, result.Total - offset - result.Types.Count),
                 types = result.Types
             };
         });

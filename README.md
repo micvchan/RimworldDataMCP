@@ -154,6 +154,7 @@ Returned fields (inside `data`):
 | `mods` | object[] | List of matched entries (see below) |
 | `count` | int | Number of entries on this page |
 | `totalMatches` | int | Total number of matches |
+| `remaining` | int | Number of remaining results (`totalMatches - count`, min 0) |
 
 `mods` element fields:
 
@@ -357,6 +358,7 @@ Returned fields (inside `data`):
 |---|---|---|
 | `count` | int | Number of entries on this page |
 | `totalMatches` | int | Total number of matches |
+| `remaining` | int | Number of remaining results (`totalMatches - offset - count`, min 0) |
 | `matchedDefCount` | int | Number of distinct valid Def identifiers hit when `xpath=true` (deduplicated, case-insensitive; omitted in text/regex modes) |
 | `results` | object[] | List of matched results (see below) |
 
@@ -404,6 +406,7 @@ Returned fields (inside `data`):
 | `total` | int | Total number of matching patches |
 | `defNameLevelCount` | int | Number of defName-level patches |
 | `typeLevelCount` | int | Number of type-level patches |
+| `remaining` | int | Number of remaining results (`total - offset - count`, min 0) |
 | `patches` | object[] | Patch list (see below) |
 
 `patches` element fields:
@@ -443,6 +446,7 @@ Returned fields (inside `data`):
 |---|---|---|
 | `count` | int | Number of entries on this page |
 | `totalMatches` | int | Total number of matches |
+| `remaining` | int | Number of remaining results (`totalMatches - offset - count`, min 0) |
 | `matchedTemplateCount` | int | Number of distinct template identifiers hit when `xpath=true` (deduplicated, case-insensitive; omitted in text/regex modes) |
 | `results` | object[] | List of matched results (see below) |
 
@@ -483,6 +487,7 @@ Returned fields (inside `data`):
 |---|---|---|
 | `count` | int | Number of entries on this page |
 | `total` | int | Total number of matches |
+| `remaining` | int | Number of remaining results (`total - offset - count`, min 0) |
 | `defNames` | string[] | defName list (sorted case-insensitively) |
 
 Arguments:
@@ -508,6 +513,7 @@ Returned fields (inside `data`):
 |---|---|---|
 | `count` | int | Number of entries on this page |
 | `total` | int | Total number of types |
+| `remaining` | int | Number of remaining results (`total - offset - count`, min 0) |
 | `types` | string[] | Def type list (deduplicated and sorted case-insensitively) |
 
 Arguments:
@@ -564,6 +570,7 @@ Returned fields (inside `data`):
 | `kind` | string | Search type actually used (`keyed` / `defInjected`) |
 | `count` | int | Number of entries on this page |
 | `totalMatches` | int | Total number of matches |
+| `remaining` | int | Number of remaining results (`totalMatches - offset - count`, min 0) |
 | `matches` | object[] | Matched entries (see below) |
 
 `matches` element fields (`keyed` entries contain `key`; `defInjected` entries contain `defName`/`defType`/`field`; the remaining fields are shared by both kinds):
