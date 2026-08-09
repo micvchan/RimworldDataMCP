@@ -33,7 +33,7 @@ Add RimworldDataServer to your MCP client configuration (examples are standard J
 {
   "mcpServers": {
     "rimworld-data": {
-      "command": "D:\\tools\\rimworld-mcp\\RimworldDataServer\\bin\\Release\\net10.0\\RimworldDataServer.exe"
+      "command": "X:\\path\\to\\RimworldDataServer.exe"
     }
   }
 }
@@ -45,10 +45,10 @@ To explicitly specify directories (optional), append arguments:
 {
   "mcpServers": {
     "rimworld-data": {
-      "command": "D:\\tools\\rimworld-mcp\\RimworldDataServer\\bin\\Release\\net10.0\\RimworldDataServer.exe",
+      "command": "X:\\path\\to\\RimworldDataServer.exe",
       "args": [
-        "--game-dir", "D:\\SteamLibrary\\steamapps\\common\\RimWorld",
-        "--workshop-dir", "D:\\SteamLibrary\\steamapps\\workshop\\content\\294100"
+        "--game-dir", "C:\\path\\to\\RimWorld",
+        "--workshop-dir", "C:\\path\\to\\workshop\\content\\294100"
       ]
     }
   }
