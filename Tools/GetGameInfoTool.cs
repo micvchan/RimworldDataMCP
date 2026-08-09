@@ -7,7 +7,7 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetGameInfoTool
 {
-    [McpServerTool, Description("获取 Rimworld 游戏所在目录、assemblyFile 与当前游戏版本。")]
+    [McpServerTool, Description("获取 Rimworld 游戏安装信息：游戏目录 gameDir、托管目录 managedDir、创意工坊目录 workshopDir、检测来源 detectionSource、主程序集 assemblyFile 与当前游戏版本 gameVersion。")]
     public static string GetGameInfo()
     {
         return ResponseFormatter.TryExecute(() =>

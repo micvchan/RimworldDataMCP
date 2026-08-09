@@ -7,7 +7,7 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetModAssembliesTool
 {
-    [McpServerTool, Description("根据 mod 的包名（packageId）或目录名，获取该 mod 在当前游戏版本下实际会加载的程序集（*.dll）绝对路径列表，供 DecompilerServer 的 load_assembly(assemblyPath) 使用。加载目录解析复刻游戏：mod 根目录的 LoadFolders.xml（loadFolders 配置）优先，否则按当前版本自动选择（优先级：版本目录 > Common > 根目录）；version 可指定其他版本，groupByVersion=true 可按加载目录分组返回。")]
+    [McpServerTool, Description("根据 mod 的包名（packageId）或目录名，获取该 mod 在当前游戏版本下实际会加载的程序集（*.dll）绝对路径列表，供 DecompilerServer 的 load_assembly(assemblyPath) 使用。响应含 mod 信息、gameVersion、resolvedVersion、assemblies 与 count；groupByVersion=true 时额外返回按加载目录分组的 groups（folder、path、assemblies、count）。")]
     public static string GetModAssemblies(
         [Description("mod 的包名（packageId）或目录名（directoryName），例如 \"ludeon.rimworld\" 或 \"brrainz.harmony\"。")] string mod,
         [Description("要解析的游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本（Version.txt）。")] string? version = null,

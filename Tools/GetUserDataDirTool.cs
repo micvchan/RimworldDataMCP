@@ -7,7 +7,7 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetUserDataDirTool
 {
-    [McpServerTool, Description(@"获取 Rimworld 用户数据目录（如 C:\Users\<user>\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios，含存档/配置/日志），以及其中 Config/ModsConfig.xml 的路径（激活 mod 列表所在）。")]
+    [McpServerTool, Description("获取 Rimworld 用户数据目录（如 C:\\Users\\<user>\\AppData\\LocalLow\\Ludeon Studios\\RimWorld by Ludeon Studios，含存档/配置/日志）与配置目录 configDir，以及其中 Config/ModsConfig.xml 的路径 modsConfigPath（激活 mod 列表所在）。响应含 userDataExists 与 modsConfigExists 布尔值。")]
     public static string GetUserDataDir()
     {
         return ResponseFormatter.TryExecute(() =>

@@ -419,10 +419,9 @@ public class DefToolsTests : IDisposable
         Assert.Equal("MeleeWeapon_Knife", regex.RootElement.GetProperty("data").GetProperty("results")[0].GetProperty("defName").GetString());
         regex.Dispose();
 
-        // limit clamp：0 → 1，999 → 50（超出实际命中则返回全部）。
+        // limit：0 = 全部，999 → 50（超出实际命中则返回全部）。
         var low = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", limit: 0));
-        Assert.Equal(1, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
-        Assert.Equal("Knife", low.RootElement.GetProperty("data").GetProperty("results")[0].GetProperty("defName").GetString());
+        Assert.Equal(4, low.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         low.Dispose();
 
         var high = JsonDocument.Parse(SearchDefsTool.SearchDefs("knife", limit: 999));

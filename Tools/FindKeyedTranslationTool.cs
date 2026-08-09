@@ -7,11 +7,12 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class FindKeyedTranslationTool
 {
-    [McpServerTool(Name = "find_keyed_translation"), Description("按字符串查询键值对翻译（Keyed）所在文件：在指定语言（默认激活语言）中匹配 key（精确 100 / 前缀 80 / 包含 60）或 value（包含 40），按分数降序返回前 limit 条；每条含 key、value、language（friendlyNameEnglish）、isPlaceholder、行号 line、所在文件 file/filePath 与来源 mod。")]
+    [McpServerTool(Name = "find_keyed_translation"), Description("按字符串查询键值对翻译（Keyed）所在文件：在指定语言（默认激活语言）中匹配 key或 value，按匹配度降序返回前 limit 条；每条含 key、value、language（friendlyNameEnglish）、isPlaceholder、行号 line、所在文件 file/filePath 与来源 mod。")]
     public static string FindKeyedTranslation(
         [Description("搜索词：key 或 value 的子串/前缀/精确（大小写不敏感）。")] string query,
         [Description("目标语言（friendlyNameEnglish，如 \"ChineseSimplified\"）。省略或 \"active\" 时使用激活语言。")] string? language = null,
-        [Description("返回的最大结果数（1–50，超出自动收敛）。默认 5。")] int limit = 5,
+        [Description("返回的最大结果数（0=返回全部匹配，范围1–10000）。默认 5。")] int limit = 5,
+        [Description("分页偏移：跳过前 offset 个匹配结果后再返回（配合 limit 分页）。默认 0。")] int offset = 0,
         [Description("目标游戏版本（\"major.minor\"，如 \"1.6\"、\"1.5\"）。省略或 \"current\" 时使用游戏当前版本。")] string? version = null)
     {
         return ResponseFormatter.TryExecute<object>(() =>
@@ -29,8 +30,9 @@ public static class FindKeyedTranslationTool
                     hints: new[] { new ToolErrorHint("list_languages", new { }, "列出所有已加载语言") });
             }
 
-            var clampedLimit = Math.Clamp(limit, 1, 50);
-            var result = catalog.SearchKeyed(query.Trim(), version, lang, clampedLimit);
+            var clampedLimit = Math.Clamp(limit, 0, 10000);
+            var clampedOffset = Math.Max(0, offset);
+            var result = catalog.SearchKeyed(query.Trim(), version, lang, clampedLimit, clampedOffset);
 
             return new
             {

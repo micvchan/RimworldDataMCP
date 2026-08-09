@@ -261,7 +261,7 @@ public sealed class DefCatalogService
     /// 按 defName 返回可能影响该 Def 的补丁：defName 级（xpath defName 谓词）在前，
     /// type 级（xpath 指向 Def 类型）仅在 includeTypeLevel=true 时返回。
     /// </summary>
-    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, bool includeTypeLevel = false, string? version = null)
+    public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, bool includeTypeLevel = false, string? version = null, int offset = 0)
     {
         if (string.IsNullOrWhiteSpace(defName))
             throw new ArgumentException("defName 不能为空。", nameof(defName));
@@ -287,10 +287,14 @@ public sealed class DefCatalogService
         }
 
         var total = defNameLevel.Count + typeLevel.Length;
-        var clampedLimit = Math.Clamp(limit, 1, 50);
+        var clampedLimit = Math.Clamp(limit, 0, 50);
+        var clampedOffset = Math.Max(0, offset);
+        var all = defNameLevel.Concat(typeLevel);
         return new PatchQueryResult
         {
-            Patches = defNameLevel.Concat(typeLevel).Take(clampedLimit).ToList(),
+            Patches = clampedLimit == 0
+                ? all.Skip(clampedOffset).ToList()
+                : all.Skip(clampedOffset).Take(clampedLimit).ToList(),
             Total = total,
             DefNameLevelCount = defNameLevel.Count,
             TypeLevelCount = typeLevel.Length
@@ -302,7 +306,7 @@ public sealed class DefCatalogService
     /// mod 非空时对命中结果后置过滤来源内容包（与 SearchDefs 的 mod 语义一致）。
     /// 无效 xpath 抛 invalid_xpath；未命中任何 Def 时返回空结果（Total=0）。
     /// </summary>
-    public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null)
+    public XpathQueryResult QueryDefsByXPath(string xpath, int limit = 20, string? version = null, string? mod = null, int offset = 0)
     {
         if (string.IsNullOrWhiteSpace(xpath))
             throw new ArgumentException("xpath 不能为空。", nameof(xpath));
@@ -344,10 +348,13 @@ public sealed class DefCatalogService
         }
         defs.Sort((a, b) => string.Compare(a.DefName, b.DefName, StringComparison.OrdinalIgnoreCase));
 
-        var clampedLimit = Math.Clamp(limit, 1, 50);
+        var clampedLimit = Math.Clamp(limit, 0, 50);
+        var clampedOffset = Math.Max(0, offset);
         return new XpathQueryResult
         {
-            Defs = defs.Take(clampedLimit).ToList(),
+            Defs = clampedLimit == 0
+                ? defs.Skip(clampedOffset).ToList()
+                : defs.Skip(clampedOffset).Take(clampedLimit).ToList(),
             Total = defs.Count,
             MatchedNodeCount = result.MatchedNodeCount
         };
@@ -406,7 +413,7 @@ public sealed class DefCatalogService
     /// label/description 匹配使用翻译文本（language 参数指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。
     /// 匹配度：defName 精确 100 &gt; 前缀 80 &gt; 包含 60 &gt; label 精确 50 &gt; 前缀 40 &gt; 包含 30 &gt; description 精确 25 &gt; 前缀 20 &gt; 包含 15。
     /// </summary>
-    public SearchResult SearchDefs(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null)
+    public SearchResult SearchDefs(string query, bool useRegex = false, string? type = null, string? mod = null, int limit = 5, string? version = null, string? language = null, int offset = 0)
     {
         if (string.IsNullOrWhiteSpace(query))
             throw new ArgumentException("query 不能为空。", nameof(query));
@@ -427,7 +434,8 @@ public sealed class DefCatalogService
             }
         }
 
-        var clampedLimit = Math.Clamp(limit, 1, 50);
+        var clampedLimit = Math.Clamp(limit, 0, 50);
+        var clampedOffset = Math.Max(0, offset);
 
         // SQLite 加速路径：候选集（defName + 原始 label/description + 注入翻译）是内存全匹配的超集，
         // 候选记录在内存复用同一套评分/过滤/排序，保证两路径结果一致；SQL 异常返回 null 时回退内存。
@@ -445,12 +453,12 @@ public sealed class DefCatalogService
                         candidateDefs.Add(def);
                 }
                 LastSearchMode = "sqlite";
-                return ScoreAndRank(candidateDefs, query, useRegex: false, type, modPack, clampedLimit, lang, db.Localization);
+                return ScoreAndRank(candidateDefs, query, useRegex: false, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
             }
         }
 
         LastSearchMode = "memory";
-        return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization);
+        return ScoreAndRank(db.EffectiveDefs.Values, query, useRegex, type, modPack, clampedLimit, lang, db.Localization, clampedOffset);
     }
 
     /// <summary>搜索用语言 folderName 列表：目标语言 + 默认语言（去重；无语言时为空）。</summary>
@@ -471,7 +479,7 @@ public sealed class DefCatalogService
     /// </summary>
     private static SearchResult ScoreAndRank(
         IEnumerable<DefRecord> defs, string query, bool useRegex, string? type, ContentPack? modPack, int limit,
-        LanguageRecord? lang, LocalizationIndex loc)
+        LanguageRecord? lang, LocalizationIndex loc, int offset = 0)
     {
         var results = new List<DefSearchMatch>();
 
@@ -524,7 +532,9 @@ public sealed class DefCatalogService
 
         return new SearchResult
         {
-            Items = results.Take(limit).ToList(),
+            Items = limit == 0
+                ? results.Skip(Math.Max(0, offset)).ToList()
+                : results.Skip(Math.Max(0, offset)).Take(limit).ToList(),
             Total = results.Count
         };
     }
@@ -719,7 +729,7 @@ public sealed class DefCatalogService
     }
 
     /// <summary>按字符串搜索指定语言的 Keyed 生效条目：key 精确 100 / 前缀 80 / 包含 60 / value 包含 40。</summary>
-    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit)
+    public (List<KeyedSearchMatch> Items, int Total) SearchKeyed(string query, string? version, LanguageRecord lang, int limit, int offset = 0)
     {
         var db = GetDatabase(version);
         var langId = lang.FolderName.ToLowerInvariant();
@@ -745,7 +755,10 @@ public sealed class DefCatalogService
         });
 
         var total = results.Count;
-        return (results.Take(limit).ToList(), total);
+        var clampedOffset = Math.Max(0, offset);
+        return (limit == 0
+            ? results.Skip(clampedOffset).ToList()
+            : results.Skip(clampedOffset).Take(limit).ToList(), total);
     }
 
     /// <summary>对 Def 的继承合并 XML 注入翻译（标量字段，缺失元素补齐）；返回注入后 XML 与生效语言 friendlyNameEnglish。</summary>

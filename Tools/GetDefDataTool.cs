@@ -7,7 +7,7 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetDefDataTool
 {
-    [McpServerTool(Name = "get_def_data"), Description("按 defName 或模板 Name 查询 Def 数据（二选一）。defName 模式：返回该 Def 继承合并后的完整 XML（含父模板的标量覆盖与列表追加语义）及 parentName、parentChain（最根祖先在前）、inheritanceDepth、label、isAbstract、来源 mod（packageId/name/directoryName/source/path）、文件（file/filePath）、相关补丁数（patchCount 为 defName 精确命中的补丁操作数，typeLevelPatchCount 为类型级命中数），同一 defName 有多个来源时列出 definingSources；injectTranslation=true 时 xml 为注入翻译后的结果（按 language 指定语言，默认激活语言，缺翻译回退默认语言 English；响应附 translationLanguage）。name 模式：按模板 Name 返回全部同名模板（跨 mod 可重复）的未继承原始 XML 与来源信息，附 count。")]
+    [McpServerTool(Name = "get_def_data"), Description("按 defName 或模板 Name 查询 Def 数据（二选一，必须且只能传一个）。defName 模式（传 defName）：返回该 Def 继承合并后的完整 XML，及 parentName、parentChain（最根祖先在前）、inheritanceDepth、label、isAbstract、来源 mod；补丁统计：patchCount=defName 精确命中的补丁操作数，typeLevelPatchCount=类型级命中数；同一 defName 有多个来源时，另返回 definingSources；injectTranslation=true 时 xml 为注入翻译后的结果：语言按 language 指定（默认激活语言，缺翻译回退默认语言 English），响应附 translationLanguage 指明实际所用语言。name 模式（传 name）：按模板 Name 返回全部同名模板的未继承原始 XML 与来源信息，附 count。")]
     public static string GetDefData(
         [Description("要查询的 Def 的 defName（与 name 二选一）。")] string? defName = null,
         [Description("要查询的模板 Name（与 defName 二选一）。")] string? name = null,
