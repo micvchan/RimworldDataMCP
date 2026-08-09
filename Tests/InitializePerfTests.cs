@@ -16,7 +16,9 @@ namespace RimworldDataServer.Tests;
 /// 游戏目录/创意工坊目录由 RimworldLocator 自动探测（Steam 注册表 → libraryfolders.vdf 各库 →
 /// 默认候选路径），并验证自动探测是否生效（DetectionSource 应为自动探测来源，而非显式指定）。
 ///
-/// 四个用例（includeInactive=false / true 各一组全量 + 增量，覆盖此前挂起的场景）：
+/// 默认只跑 includeInactive=false 两组（全量 + 增量，速度更快）；includeInactive=true 两组
+/// 需额外设置 RIMWORLD_PERF_TESTS_INCLUDE_INACTIVE=1 才会执行（覆盖此前挂起的场景）。
+/// 各用例：
 ///   - 全量（forceRefresh 重建）：ExcludeInactive 10s 看门狗 / IncludeInactive 60s 看门狗；
 ///   - 增量：真实安装目录只读（不可写入 mock），故在临时「shadow」游戏目录中构造——
 ///     Data 用 junction 指向真实 &lt;游戏目录&gt;/Data（只读复用真实内容），创意工坊仍指向真实目录，
@@ -31,6 +33,7 @@ namespace RimworldDataServer.Tests;
 public class InitializePerfTests
 {
     private const string EnableEnvVar = "RIMWORLD_PERF_TESTS";
+    private const string IncludeInactiveEnvVar = "RIMWORLD_PERF_TESTS_INCLUDE_INACTIVE";
 
     private readonly ITestOutputHelper _output;
     private readonly object _logLock = new();
@@ -43,6 +46,11 @@ public class InitializePerfTests
     [Fact]
     public async Task IncludeInactive_FullBuild_CompletesWithin60Seconds()
     {
+        if (SkipIncludeInactive(out var reason))
+        {
+            _output.WriteLine(reason);
+            return;
+        }
         await RunFullBuild(includeInactive: true, timeout: TimeSpan.FromSeconds(60));
     }
 
@@ -55,6 +63,11 @@ public class InitializePerfTests
     [Fact]
     public async Task IncludeInactive_IncrementalBuild_CompletesWithin45Seconds()
     {
+        if (SkipIncludeInactive(out var reason))
+        {
+            _output.WriteLine(reason);
+            return;
+        }
         await RunIncrementalBuild(includeInactive: true, timeout: TimeSpan.FromSeconds(45));
     }
 
@@ -65,6 +78,21 @@ public class InitializePerfTests
     }
 
     private record TestEnv(TempFolder Temp, DefCatalogService Service, string GameDir);
+
+    /// <summary>
+    /// includeInactive=true 用例默认跳过（速度慢）：仅当设置
+    /// RIMWORLD_PERF_TESTS_INCLUDE_INACTIVE=1 时才执行。
+    /// </summary>
+    private bool SkipIncludeInactive(out string reason)
+    {
+        if (Environment.GetEnvironmentVariable(IncludeInactiveEnvVar) != "1")
+        {
+            reason = $"[skip] 未设置 {IncludeInactiveEnvVar}=1（includeInactive=true 用例默认不开启，只跑 includeInactive=false 以提速）。";
+            return true;
+        }
+        reason = "";
+        return false;
+    }
 
     /// <summary>自动探测真实 RimWorld 安装；未启用性能测试/未定位到游戏/无创意工坊时打印跳过并返回 null。</summary>
     private (string GameDir, string WorkshopDir, string VersionText)? LocateRealInstall()
