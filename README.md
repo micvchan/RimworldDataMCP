@@ -6,7 +6,7 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
-典型工作流：`get_game_info` / `get_user_data_dir` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `find_keyed_translation` 检索 Def 与翻译数据。
+典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_keyed_translation` 检索 Def 与翻译数据。
 
 ---
 
@@ -60,7 +60,10 @@ dotnet build RimworldDataServer.slnx -c Release
 | `--game-dir <path>` | 显式指定游戏目录，优先于自动定位 |
 | `--workshop-dir <path>` | 显式指定创意工坊目录，优先于自动定位 |
 | `--steam-root <path>` | 显式指定 Steam 根目录（用于库/创意工坊发现） |
-| `--def-db-cache-dir <path>` | 指定 Def 数据库缓存目录（别名 `--defDbCacheDir`，也支持 `--def-db-cache-dir=path` 形式）。默认与服务器同目录（程序集基目录），缓存文件为其中的 `defdb.db` |
+| `--user-data-dir <path>` | 显式指定 Rimworld 用户数据目录（激活配置 `Config/ModsConfig.xml` 与语言设置 `Config/Prefs.xml` 的读取来源；默认按平台自动定位） |
+| `--def-db-cache-dir <path>` | 指定 Def 数据库缓存目录。默认与服务器同目录（程序集基目录），缓存文件为其中的 `defdb.db` |
+
+所有参数均支持 `--param value` 与 `--param=value` 两种形式，并接受 camelCase 别名：`--gameDir`、`--workshopDir`、`--steamRoot`、`--userDataDir`、`--defDbCacheDir`。
 
 只指定 `--game-dir` / `--workshop-dir` 中一个时，另一个目录仍走自动定位。显式路径无效会返回结构化错误，不会静默回退。
 
@@ -70,47 +73,60 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `get_game_info`
 
-返回游戏目录、assemblyFile 与当前游戏版本（解析自游戏目录 `Version.txt`）等，可直接传给 DecompilerServer `load_assembly(gameDir, assemblyFile)`。
+返回游戏目录、assemblyFile 与当前游戏版本（解析自游戏目录 `Version.txt`）等，可直接传给 DecompilerServer `load_assembly(gameDir, assemblyFile)`。同时返回 Rimworld 用户数据目录信息 `userData`（存档/配置/日志，以及激活 mod 列表所在 `Config/ModsConfig.xml`）。
 
-```json
-{ "status": "ok", "data": {
-  "gameDir": "D:\\SteamLibrary\\steamapps\\common\\RimWorld",
-  "assemblyFile": "Assembly-CSharp.dll",
-  "managedDir": "D:\\SteamLibrary\\steamapps\\common\\RimWorld\\RimWorldWin64_Data\\Managed",
-  "workshopDir": "D:\\SteamLibrary\\steamapps\\workshop\\content\\294100",
-  "detectionSource": "steam-registry",
-  "gameVersion": {
-    "versionString": "1.6.4871",
-    "versionStringWithoutBuild": "1.6",
-    "major": 1, "minor": 6, "build": 4871,
-    "sourceFile": "D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Version.txt" } } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `gameDir` | string | 游戏目录绝对路径 |
+| `assemblyFile` | string | 主程序集文件名（`Assembly-CSharp.dll`） |
+| `managedDir` | string | 托管程序集目录绝对路径 |
+| `workshopDir` | string | 创意工坊目录绝对路径 |
+| `detectionSource` | string | 探测来源（见下） |
+| `gameVersion` | object | 游戏版本信息（见下；解析失败时省略） |
+| `userData` | object | 用户数据目录信息（见下；无法定位时省略） |
+
+`gameVersion` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `versionString` | string | 完整版本号（如 `1.6.4871`） |
+| `versionStringWithoutBuild` | string | 不含 build 的版本号（如 `1.6`） |
+| `major` | int | 主版本号 |
+| `minor` | int | 次版本号 |
+| `build` | int | build 号（缺失时省略） |
+| `sourceFile` | string | 版本来源文件绝对路径（`Version.txt`） |
+
+`userData` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `userDataDir` | string | 用户数据目录（存档/配置/日志） |
+| `configDir` | string | 用户数据目录的 `Config` 子目录 |
+| `modsConfigPath` | string | 激活 mod 列表所在 `Config/ModsConfig.xml` |
+| `userDataExists` | boolean | 用户数据目录是否存在 |
+| `modsConfigExists` | boolean | `ModsConfig.xml` 是否存在 |
 
 `detectionSource` 取值：`command-line-arg`、`steam-root-override`、`steam-registry`、`default-path`。
-`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build]`）；`build` 缺失时为 `null`，文件缺失或无法解析时整个 `gameVersion` 为 `null`。
+`gameVersion` 来自 `Version.txt`（格式 `major.minor[.build]`）；文件缺失或无法解析时整个 `gameVersion` 省略。
 
-#### `get_user_data_dir`
-
-返回 Rimworld 用户数据目录（存档/配置/日志）与 `Config/ModsConfig.xml` 的路径。
-
-```json
-{ "status": "ok", "data": {
-  "userDataDir": "C:\\Users\\assss\\AppData\\LocalLow\\Ludeon Studios\\RimWorld by Ludeon Studios",
-  "configDir": "C:\\Users\\assss\\AppData\\LocalLow\\Ludeon Studios\\RimWorld by Ludeon Studios\\Config",
-  "modsConfigPath": "C:\\Users\\assss\\AppData\\LocalLow\\Ludeon Studios\\RimWorld by Ludeon Studios\\Config\\ModsConfig.xml",
-  "userDataExists": true, "modsConfigExists": true } }
-```
-
-按平台自动定位：Windows `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios`，macOS `~/Library/Application Support/unity.Ludeon Studios.RimWorld by Ludeon Studios`，Linux `~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios`。
+`userData` 按平台自动定位：Windows `%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimWorld by Ludeon Studios`，macOS `~/Library/Application Support/unity.Ludeon Studios.RimWorld by Ludeon Studios`，Linux `~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios`。启动参数 `--user-data-dir` 可显式覆盖；当前平台不支持自动定位且未显式指定时整个 `userData` 省略（`get_game_info` 本身不报错）。
 
 #### `list_mods`
 
 列出 mod。默认只显示**已激活** mod 的包名（packageId）。
 
-```json
-// list_mods()
-{ "status": "ok", "data": { "mods": ["ludeon.rimworld", "brrainz.achtung", ...], "count": 12, "activeOnly": true, "activeModsKnown": true } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `mods` | string[] | 包名（packageId）列表；`verbose=true` 时为 object[]，见下 |
+| `count` | int | mod 数量 |
+| `activeOnly` | boolean | 是否仅返回已激活 mod |
+| `activeModsKnown` | boolean | 激活状态是否已知（`ModsConfig.xml` 缺失时为 `false`） |
+
+`verbose=true` 时：`mods` 元素为 object，含 `packageId`、`name`、`directoryName`、`source`（`Local`/`Workshop`）、`path`、`workshopId`（均 string）与 `isActive`（boolean）；额外返回 `duplicates`（object[]，重复包名：`key` string + `mods` object[]）、`modsConfigPath`（string）、`gameDir`（string）、`workshopDir`（string）。
 
 参数：
 
@@ -125,14 +141,26 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按名称（包名 / 目录名）或正则表达式搜索 mod，按匹配程度排序，默认返回前 5 个。
 
-```json
-// search_mods({ "query": "achtung" })
-{ "status": "ok", "data": {
-  "mods": [{ "packageId": "brrainz.achtung", "name": "Achtung!", "directoryName": "730936602",
-             "source": "Workshop", "path": "D:\\...\\730936602", "workshopId": "730936602",
-             "isActive": true, "matchScore": 60 }],
-  "count": 1, "totalMatches": 1 } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `mods` | object[] | 匹配的 mod 列表（见下） |
+| `count` | int | 本页条数 |
+| `totalMatches` | int | 总匹配数 |
+
+`mods` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `packageId` | string | 包名 |
+| `name` | string | mod 名称 |
+| `directoryName` | string | 目录名 |
+| `source` | string | 来源（`Local` / `Workshop`） |
+| `path` | string | mod 目录绝对路径 |
+| `workshopId` | string | 创意工坊 ID（无则 null） |
+| `isActive` | boolean | 是否激活 |
+| `matchScore` | int | 匹配度（100 精确 / 80 前缀 / 60 包含） |
 
 参数：
 
@@ -148,17 +176,16 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按 mod 的包名（packageId）或目录名解析 mod，返回该 mod 在指定游戏版本下**实际会加载**的程序集（`*.dll`）绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。默认按当前游戏版本（`Version.txt`）解析；`version` 可指定其他版本，`groupByVersion=true` 可按加载目录分组。
 
-```json
-// get_mod_assemblies({ "mod": "brrainz.achtung" })
-{ "status": "ok", "data": {
-  "mod": { "packageId": "brrainz.achtung", "name": "Achtung!", "directoryName": "730936602",
-           "source": "Workshop", "path": "D:\\...\\730936602" },
-  "gameVersion": { "versionString": "1.6.4871",
-                   "versionStringWithoutBuild": "1.6", "major": 1, "minor": 6, "build": 4871 },
-  "resolvedVersion": "1.6",
-  "assemblies": ["D:\\...\\730936602\\1.6\\Assemblies\\Achtung.dll", "..."],
-  "count": 19 } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `mod` | object | 命中的 mod 信息（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `gameVersion` | object | 游戏版本信息（同 `get_game_info` 的 `gameVersion`） |
+| `resolvedVersion` | string | 实际解析的加载版本（如 `1.6`） |
+| `assemblies` | string[] | 将加载的程序集（`*.dll`）绝对路径列表 |
+| `count` | int | 程序集数量 |
+| `groups` | object[] | `groupByVersion=true` 时返回（默认省略），见下 |
 
 参数：
 
@@ -168,15 +195,14 @@ dotnet build RimworldDataServer.slnx -c Release
 | `version` | `current` | 解析目标版本，如 `"1.6"`、`"1.5"`；省略或 `"current"` 时使用游戏当前版本（`Version.txt`） |
 | `groupByVersion` | `false` | `true` 时额外返回 `groups`：按加载目录分组（每组 `folder`、`path`、`assemblies`、`count`），顺序为优先级从高到低 |
 
-`groups` 示例（`groupByVersion=true` 时返回，`folder` 取值为版本目录名 / `Common` / `root`）：
+`groups` 元素字段（`folder` 取值为版本目录名 / `Common` / `root`）：
 
-```json
-"groups": [
-  { "folder": "1.6", "path": "D:\\...\\730936602\\1.6", "assemblies": ["D:\\...\\1.6\\Assemblies\\Achtung.dll"], "count": 1 },
-  { "folder": "Common", "path": "D:\\...\\730936602\\Common", "assemblies": [], "count": 0 },
-  { "folder": "root", "path": "D:\\...\\730936602", "assemblies": ["D:\\...\\Assemblies\\Other.dll"], "count": 1 }
-]
-```
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `folder` | string | 加载目录名 |
+| `path` | string | 加载目录绝对路径 |
+| `assemblies` | string[] | 该目录下的程序集绝对路径 |
+| `count` | int | 该目录程序集数量 |
 
 **加载目录解析规则**（复刻游戏 `ModContentPack.InitLoadFolders` / `ModAssemblyHandler.ReloadAll`）：
 
@@ -204,14 +230,21 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按目标版本构建 Def 数据库并缓存到 SQLite，返回数据库状态。默认按游戏当前版本（`Version.txt` 的 `major.minor`，如 `1.6`）构建；重复调用直接返回缓存状态（`updateMode="cache-hit"`）。查询工具在未显式初始化时也会自动构建（懒加载）。
 
-```json
-// initialize_def_database()
-{ "status": "ok", "data": {
-  "version": "1.6", "updateMode": "full",
-  "contentPackCounts": { "game": 2, "local": 3, "workshop": 10 },
-  "defCount": 12000, "templateCount": 800, "patchOperationCount": 900, "languageCount": 2,
-  "changedFiles": null, "addedFiles": null, "removedFiles": null } }
-```
+返回字段（`data` 内，默认 `verbose=false`）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `version` | string | 构建版本（如 `1.6`） |
+| `updateMode` | string | `cache-hit` / `incremental` / `full` |
+| `contentPackCounts` | object | 内容包数分项：`game`/`local`/`workshop`（int） |
+| `defCount` | int | Def 数量 |
+| `templateCount` | int | 模板数量 |
+| `patchOperationCount` | int | 补丁操作数量 |
+| `languageCount` | int | 语言数量 |
+| `databaseSizeBytes` | int | 缓存文件字节数 |
+| `changedFiles` / `addedFiles` / `removedFiles` | string[] | 增量更新时的文件变动列表（无变化时省略） |
+
+`verbose=true` 时额外返回：`patchFileCount`、`typeCount`、`keyedCount`、`defInjectedCount`、`buildDurationMs`（均 int）、`timings`（object：`discoverMs`/`parseMs`/`indexMs`/`cacheReadMs`/`cacheWriteMs`/`diffMs`，均 int）、`cachePath`（string）、`activeModsKnown`（boolean）。
 
 参数：
 
@@ -222,15 +255,31 @@ dotnet build RimworldDataServer.slnx -c Release
 | `forceRefresh` | `false` | `true` 时忽略缓存（内存与文件），重新扫描构建并重写缓存 |
 | `verbose` | `false` | `true` 时输出完整详情：额外的 `patchFileCount`、`typeCount`、`keyedCount`、`defInjectedCount`、`buildDurationMs`、各阶段 `timings`、`cachePath`、`activeModsKnown` |
 
-默认（`verbose=false`）响应字段：`version`（构建版本）、`updateMode`（`cache-hit`/`incremental`/`full`）、`contentPackCounts`（`game`/`local`/`workshop` 内容包数分项）、`defCount`/`templateCount`/`patchOperationCount`/`languageCount`、增量更新时的 `changedFiles`/`addedFiles`/`removedFiles`（无变化时为 `null`）。
-
 错误码：`invalid_version`（`version` 不是 `major.minor` 形式）、`game_version_unknown`（默认版本且无法解析游戏当前版本）。
 
 #### `get_def_data`
 
 按 `defName` 查询单个 Def 的**继承合并后**完整 XML（必填参数 `defName`）。
 
-- `defName` 模式：返回**已继承**（按 `ParentName` 合并父节点后）的完整 Def XML，以及 `parentName`、`parentChain`（最根祖先在前）、`inheritanceDepth`（ParentName 跳数）、`type`、来源 mod（packageId/name/directoryName/source/path）、文件（相对 `file` 与绝对 `filePath`）、`label`、`isAbstract`、`patchCount`（defName 精确命中的补丁操作数）、`typeLevelPatchCount`（类型级命中数）、`definingSources`（多于一个来源时列出）、`xml`（继承后的完整 XML）。`injectTranslation=true` 时 `xml` 为注入翻译后的结果（按 `language` 指定语言，默认激活语言，缺翻译回退默认语言 English，响应附 `translationLanguage`）。
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `defName` | string | Def 名称 |
+| `type` | string | Def 类型（如 `ThingDef`） |
+| `label` | string | 原始 label |
+| `isAbstract` | boolean | 是否抽象 |
+| `parentName` | string | 直接父模板 Name |
+| `parentChain` | string[] | 祖先链（最根祖先在前） |
+| `inheritanceDepth` | int | ParentName 跳数 |
+| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `file` | string | 相对文件路径 |
+| `filePath` | string | 文件绝对路径 |
+| `patchCount` | int | defName 精确命中的补丁操作数 |
+| `typeLevelPatchCount` | int | 类型级命中数 |
+| `definingSources` | object[] | 同一 defName 多于一个来源时列出（含 `loadOrder` int）；否则省略 |
+| `translationLanguage` | string | `injectTranslation=true` 时实际注入所用语言（缺翻译回退默认语言 English） |
+| `xml` | string | 继承合并后的完整 XML；`injectTranslation=true` 时为注入翻译后的结果 |
 
 参数：
 
@@ -253,7 +302,25 @@ dotnet build RimworldDataServer.slnx -c Release
 - `name` 模式：按模板 `Name` 查询（模板为带 `Name` 属性的节点；同名模板跨 mod 可重复，游戏允许）。
 - `defName` 模式：按 `defName` 查询，返回全部同名 Def 的继承前原始 XML（同一 defName 有多个来源时全部返回，按 loadOrder 升序）。
 
-两种模式响应统一为 `templates` 数组（每个含 `name`、`defName`（缺则省略）、`type`、`isAbstract`、来源 mod（packageId/name/directoryName/source/path）、`file`/`filePath`、`xml` 原始未继承 XML）与 `count`。
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | int | 返回条数 |
+| `templates` | object[] | 匹配结果列表（见下） |
+
+`templates` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `name` | string | 模板 Name（无则省略） |
+| `defName` | string | Def 名称（无则省略） |
+| `type` | string | 类型 |
+| `isAbstract` | boolean | 是否抽象 |
+| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `file` | string | 相对文件路径 |
+| `filePath` | string | 文件绝对路径 |
+| `xml` | string | 继承前原始 XML |
 
 参数：
 
@@ -264,22 +331,36 @@ dotnet build RimworldDataServer.slnx -c Release
 | `type` | `null` | 可选的 Def 类型（与模板/Def 类型不匹配时视为未找到） |
 | `version` | `current` | 目标版本 |
 
-错误码：`name_not_found`（name 模式无匹配，hints 指向 `search_def_templates`）、`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
+错误码：`invalid_argument`（`name` 与 `defName` 均未传或同时传入）、`name_not_found`（name 模式无匹配，hints 指向 `search_def_templates`）、`def_not_found`（defName 模式无匹配，hints 指向 `search_defs`）、`invalid_version`、`game_version_unknown`。
 
 #### `search_def_templates`
 
 按 `defName`/模板 `Name`/`ParentName` 字符串搜索原始节点（模板 + 继承前 Def，`regex=true` 时按正则匹配 defName/Name/ParentName），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。**不匹配 label**：模板不一定有 label，且翻译注入发生在模板继承之后，故 label 与语言无意义。搜索为内存实现。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索原始节点（游戏式 `SelectNodes`，大小写敏感，可基于任意 XML 元素/谓词命中单个或多个，如 `query="Defs/ThingDef[@Name=\"BaseMeleeWeapon\"]"`、`query="Defs/ThingDef[defName=\"Knife\"]"`、`query="Defs/ThingDef[@ParentName=\"BaseMeleeWeapon\"]"`）。命中按 defName/Name 解析到全部同标识符的原始记录（全来源）。`xpath=true` 时忽略 `regex`/`type`，`mod` 仍生效（对命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按标识符（defName/Name）排序。
 
 匹配度：defName/Name/ParentName 精确 100 > 前缀 80 > 包含 60。
 
-```json
-{ "status": "ok", "data": {
-  "count": 1, "totalMatches": 1,
-  "results": [{ "defName": "MeleeWeapon_Knife", "name": null, "parentName": "BaseMeleeWeapon",
-                "type": "ThingDef", "label": "mod knife", "packageId": "Author.ModA", "matchScore": 100 }] } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | int | 本页条数 |
+| `totalMatches` | int | 总匹配数 |
+| `matchedNodeCount` | int | `xpath=true` 时的 xpath 原始匹配节点数（文本/正则模式省略） |
+| `results` | object[] | 匹配结果列表（见下） |
+
+`results` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `defName` | string | Def 名称（无则省略） |
+| `name` | string | 模板 Name（无则省略） |
+| `parentName` | string | 父模板 Name |
+| `type` | string | 类型 |
+| `label` | string | 原始 label |
+| `packageId` | string | 来源包名 |
+| `matchScore` | int | 匹配度（100 精确 / 80 前缀 / 60 包含；xpath 模式省略） |
 
 参数：
 
@@ -303,7 +384,28 @@ dotnet build RimworldDataServer.slnx -c Release
 - defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
 - 类型级（`includeTypeLevel=true` 时返回，无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`。
 
-每个补丁条目返回：`operation`（操作类名，如 `PatchOperationAdd`）、`xpaths`（该操作含有的全部 xPath，含 Sequence/Conditional 嵌套）、`matchLevel`、来源 mod、`file`/`filePath`、`xml`（完整操作 XML）。响应另含 `defName`、`type`、`total`、`defNameLevelCount`、`typeLevelCount`。
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `defName` | string | 查询的 Def 名称 |
+| `type` | string | Def 类型 |
+| `total` | int | 匹配补丁总数 |
+| `defNameLevelCount` | int | defName 级补丁数 |
+| `typeLevelCount` | int | 类型级补丁数 |
+| `patches` | object[] | 补丁列表（见下） |
+
+`patches` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `operation` | string | 操作类名（如 `PatchOperationAdd`） |
+| `xpaths` | string[] | 该操作含有的全部 xPath（含 Sequence/Conditional 嵌套） |
+| `matchLevel` | string | `defName` / `type` |
+| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `file` | string | 相对文件路径 |
+| `filePath` | string | 文件绝对路径 |
+| `xml` | string | 完整操作 XML |
 
 参数：
 
@@ -321,16 +423,28 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按 defName、翻译后 label 或 description 字符串搜索**有效** Def（`regex=true` 时按正则），可加 `type`（Def 类型）与 `mod`（包名/目录名）过滤，按匹配程度排序，默认返回前 10 个。label/description 使用翻译文本（`language` 指定，默认激活语言；缺翻译回退默认语言 English 再回退原始值）。统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。
 
-可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。
+可选 `xpath=true`：把 `query` 作为 XPath 1.0 表达式在统一 Defs 文档上检索 Def（游戏式 `SelectNodes`，大小写敏感，可命中单个或多个 Def，如 `query="Defs/ThingDef[statBases/MoveSpeed > 5]"`、`query="Defs/ThingDef[defName=\"A\" or defName=\"B\"]"`）。`xpath=true` 时忽略 `regex`/`type`/`language`，`mod` 仍生效（对 xpath 命中结果后置过滤来源）；响应附 `matchedNodeCount`（xpath 原始匹配节点数）。xpath 模式结果不含 `matchScore`（普通文本/正则搜索才有），按 defName 排序。
 
 匹配度：defName 精确 100 > defName 前缀 80 > defName 包含 60 > label 精确 50 > label 前缀 40 > label 包含 30 > description 精确 25 > description 前缀 20 > description 包含 15。
 
-```json
-{ "status": "ok", "data": {
-  "count": 1, "totalMatches": 1,
-  "results": [{ "defName": "MeleeWeapon_Knife", "type": "ThingDef", "label": "knife",
-                "packageId": "ludeon.rimworld", "matchScore": 100 }] } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | int | 本页条数 |
+| `totalMatches` | int | 总匹配数 |
+| `matchedNodeCount` | int | `xpath=true` 时的 xpath 原始匹配节点数（文本/正则模式省略） |
+| `results` | object[] | 匹配结果列表（见下） |
+
+`results` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `defName` | string | Def 名称 |
+| `type` | string | Def 类型 |
+| `label` | string | 翻译后 label |
+| `packageId` | string | 来源包名 |
+| `matchScore` | int | 匹配度（见上；xpath 模式省略） |
 
 参数：
 
@@ -350,7 +464,15 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `list_defs_by_type`
 
-按 Def 类型（元素名，忽略大小写）列出全部有效 defName，可加 `mod` 过滤来源，支持 `limit`（0=全部，默认 0）与 `offset` 分页。
+按 Def 类型（元素名，忽略大小写）列出全部有效 defName（忽略大小写排序），可加 `mod` 过滤来源，支持 `limit`（0=全部，默认 0）与 `offset` 分页。
+
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `count` | int | 本页条数 |
+| `total` | int | 匹配总数 |
+| `defNames` | string[] | defName 列表（忽略大小写排序） |
 
 参数：
 
@@ -368,11 +490,15 @@ dotnet build RimworldDataServer.slnx -c Release
 
 #### `list_languages`
 
-列出目前所有可用语言（来自加载中的内容包，`includeInactive` 纳入规则同 Def 构建）。仅返回友好名（friendlyNameEnglish）。
+列出目前所有可用语言（来自加载中的内容包，纳入范围与 Def 数据库一致）。返回全部已加载语言的友好名 friendlyNameEnglish（按 folderName 排序，同名去重）与当前激活语言（friendlyNameEnglish；读取用户数据目录 `Config/Prefs.xml` 的 `langFolderName`，缺失/无效或未命中时回退默认语言 English）。
 
-```json
-{ "status": "ok", "data": { "languages": ["ChineseSimplified", "English"], "count": 2, "activeLanguage": "ChineseSimplified" } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `languages` | string[] | 全部已加载语言（friendlyNameEnglish，按 folderName 排序、同名去重） |
+| `count` | int | 语言数量 |
+| `activeLanguage` | string | 当前激活语言（friendlyNameEnglish） |
 
 参数：`version`（可选，默认当前版本）。错误码：`invalid_version`、`game_version_unknown`。
 
@@ -380,18 +506,28 @@ dotnet build RimworldDataServer.slnx -c Release
 
 按字符串查询键值对翻译所在文件：在指定语言（默认激活语言）中匹配 `key`（精确 100 / 前缀 80 / 包含 60）或 `value`（包含 40），按分数降序返回前 `limit` 条。
 
-```json
-// find_keyed_translation({ "query": "已停产", "language": "ChineseSimplified" })
-{ "status": "ok", "data": {
-  "resolvedLanguage": "ChineseSimplified",
-  "matches": [{ "key": "SomeKey", "value": "该物品已停产。", "language": "ChineseSimplified",
-                "isPlaceholder": false, "line": 12,
-                "file": "Languages/ChineseSimplified/Keyed/UI.xml",
-                "filePath": "D:\\...\\Languages\\ChineseSimplified\\Keyed\\UI.xml",
-                "mod": { "packageId": "...", "name": "...", "directoryName": "...", "source": "Workshop", "path": "D:\\..." },
-                "matchScore": 40 }],
-  "count": 1, "totalMatches": 1 } }
-```
+返回字段（`data` 内）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `resolvedLanguage` | string | 实际使用的语言（friendlyNameEnglish） |
+| `count` | int | 本页条数 |
+| `totalMatches` | int | 总匹配数 |
+| `matches` | object[] | 匹配条目（见下） |
+
+`matches` 元素字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `key` | string | 翻译键 |
+| `value` | string | 翻译值 |
+| `language` | string | 语言（friendlyNameEnglish） |
+| `isPlaceholder` | boolean | 是否为占位符 |
+| `line` | int | 所在文件行号 |
+| `file` | string | 相对文件路径 |
+| `filePath` | string | 文件绝对路径 |
+| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `matchScore` | int | 匹配度（key 精确 100 / 前缀 80 / 包含 60；value 包含 40） |
 
 参数：
 
@@ -436,3 +572,40 @@ dotnet test RimworldDataServer.slnx -c Release
 ```
 
 测试覆盖：目录定位（含显式参数优先）、游戏版本解析（Version.txt 多种格式/缺失）、本地优先去重、重复检测、包名/目录名解析、激活集合读取、搜索排序、ModContentResolver（loadFolders 解析/匹配顺序/激活条件过滤/自动目录选择/兜底/优先级去重/分组/版本覆盖/错误码）、Def 数据库（XML 继承合并、增量更新、缓存、XPath 补丁相关性、工具层 JSON 输出）、本地化（语言发现与合并、激活语言解析、Keyed 搜索、翻译注入）。
+
+## 冒烟测试
+
+`scripts/smoke_test.py` 是一个独立的 MCP stdio 客户端冒烟测试脚本（按行分隔的 JSON-RPC 2.0），整合两类测试：
+
+1. **离线增量冒烟**（不依赖游戏安装，仅保留「需要修改文件」的测试）：构造临时伪造 Rimworld 目录（`--user-data-dir` 指向不存在的目录，使伪造游戏目录的 `Config/ModsConfig.xml` 成为唯一激活配置来源），执行三类文件级增量冒烟：
+   - **数据变动**：修改 `ModA/Defs/Override.xml` 的 label；
+   - **增加数据**：新增 `ModA/Defs/NewWeapon.xml`（新 def `MeleeWeapon_Machete`）；
+   - **减少数据**：删除 `NewWeapon.xml`、再从 Core 的 `ThingDefs_Weapons.xml` 移除一个 def。
+   
+   每次修改后重启服务（复用同一缓存目录），验证 `initialize_def_database` 报告 `updateMode=incremental` 且 `changedFiles`/`addedFiles`/`removedFiles` 分类正确、`defCount` 正确变化，并验证各查询工具（`get_def_data` / `search_defs` 文本与 xpath / `list_defs_by_type`）确实反映增量结果。其余只读测试由真实环境冒烟覆盖，不在此重复。
+2. **真实环境冒烟 + 性能检测**（只读，不修改任何真实游戏/mod/配置文件）：启动服务器时不传 `--game-dir`/`--workshop-dir`，由服务器自动探测本机真实的 Rimworld 安装（Steam 注册表 / libraryfolders.vdf / 默认候选路径），先用 `get_game_info` 验证自动探测是否生效（`detectionSource` 应为自动探测来源），再以真实游戏数据（`Data/` + 本地 `Mods/` + 创意工坊 + 真实 `ModsConfig.xml` 激活顺序）验证全部工具返回合理结果，并检测初始化（`forceRefresh` vs `cache-hit`）、查询、搜索与 XPath 查询性能（含首次统一 Defs 文档构建 / 表达式缓存复用的耗时对比）。
+
+### 运行
+
+```bash
+python scripts/smoke_test.py                          # 离线增量冒烟 + 真实环境冒烟
+python scripts/smoke_test.py --offline-only           # 仅离线增量冒烟（不依赖游戏安装）
+python scripts/smoke_test.py --real-only              # 仅真实环境冒烟
+python scripts/smoke_test.py --build                  # 先 dotnet build -c Release
+```
+
+### 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--exe <path>` | 指定 RimworldDataServer.exe（默认取 Release 构建产物） |
+| `--build` | 先执行 `dotnet build RimworldDataServer.slnx -c Release` |
+| `--offline-only` | 仅执行离线增量冒烟 |
+| `--real-only` | 仅执行真实环境冒烟 |
+| `--cache-dir <path>` | 真实环境 SQLite 缓存目录（默认 scripts 下临时目录） |
+| `--keep-cache` | 真实环境结束时保留缓存目录（复跑可观察 cache-hit） |
+| `--test-inactive` | 真实环境额外测含未激活内容（`includeInactive=true` 全量构建 + 激活/未激活性能拆分对比 + 查询隔离；本机含大量订阅未启用 mod 时耗时可达数十秒，默认关闭） |
+| `--tmp-dir <path>` | 临时目录父目录（离线伪造目录 / 真实环境缓存默认置于 scripts 目录） |
+| `--keep` | 离线冒烟失败时保留临时伪造目录 |
+
+临时目录（离线伪造目录 / 真实环境缓存）默认创建在 `scripts` 目录下（可用 `--tmp-dir` 指定其他父目录）；终端输出同时写入 `scripts/smoke_test.log`（每次运行覆盖）。退出码：全部通过为 `0`，否则为 `1`。

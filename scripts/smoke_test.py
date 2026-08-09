@@ -1001,12 +1001,12 @@ def session_restart_lazy_load(exe_path: Path, cache_dir: Path, prev_parent_name:
     startup_ms = (time.perf_counter() - t_start) * 1000
     try:
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
+        check(len(tools) == 13, f"tools/list 应返回 13 个工具，实际 {len(tools)}")
 
         # 预热：首个 tools/call 会吸收进程一次性开销（DI 解析/反射/原生库加载等），单独测量以便隔离。
         perf: list[tuple[str, float]] = []
-        (_, ms_warm) = measure("首请求预热 get_user_data_dir", perf,
-                               lambda: ok(call_tool(client, "get_user_data_dir"), "get_user_data_dir"))
+        (_, ms_warm) = measure("首请求预热 get_game_info", perf,
+                               lambda: ok(call_tool(client, "get_game_info"), "get_game_info"))
 
         # 懒加载：不经 initialize，首个 Def 查询应走「缓存命中加载 + 查询」。
         (d, ms) = measure(f"懒加载 get_def_data(defName={KNOWN_DEF})", perf,
@@ -1085,7 +1085,7 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
         client = McpClient(proc)
         handshake(client)
         tools = client.request("tools/list").get("tools", [])
-        check(len(tools) == 14, f"tools/list 应返回 14 个工具，实际 {len(tools)}")
+        check(len(tools) == 13, f"tools/list 应返回 13 个工具，实际 {len(tools)}")
         print(f"[ok] MCP 握手完成，tools/list 返回 {len(tools)} 个工具")
 
         # 自动探测验证：未传 --game-dir/--workshop-dir，get_game_info 应定位到有效游戏目录，
@@ -1096,6 +1096,8 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
               f"自动探测应定位到存在的游戏目录，实际: {gi.get('gameDir')!r}")
         check(gi.get("detectionSource") in auto_sources,
               f"detectionSource 应为自动探测来源 {sorted(auto_sources)}，实际: {gi.get('detectionSource')!r}")
+        check(gi.get("userData") and gi["userData"].get("userDataDir"),
+              f"get_game_info 应返回用户数据目录 userData.userDataDir，实际: {gi.get('userData')!r}")
         workshop_dir = gi.get("workshopDir")
         if workshop_dir:
             check(os.path.isdir(workshop_dir), f"自动探测的 workshopDir 应存在: {workshop_dir}")

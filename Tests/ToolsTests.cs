@@ -156,14 +156,17 @@ public class ToolsTests : IDisposable
     }
 
     [Fact]
-    public void GetUserDataDir_ReturnsOverrideAndModsConfigPath()
+    public void GetGameInfo_IncludesUserDataDir()
     {
         var userDataDir = _temp.CreateDir("user-data");
         _temp.CreateFileIn(userDataDir, "Config/ModsConfig.xml",
             "<ModsConfigData><activeMods><li>ludeon.rimworld</li></activeMods></ModsConfigData>");
+        var gameDir = _temp.CreateDir("game-ud");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
 
         var options = new RimworldLocatorOptions
         {
+            GameDir = gameDir,
             UserDataDirOverride = userDataDir,
             UseRegistry = false,
             UseDefaultCandidates = false
@@ -176,13 +179,50 @@ public class ToolsTests : IDisposable
         ServiceLocator.SetTestProvider(provider);
         try
         {
-            var json = GetUserDataDirTool.GetUserDataDir();
+            var json = GetGameInfoTool.GetGameInfo();
             using var doc = JsonDocument.Parse(json);
             var data = doc.RootElement.GetProperty("data");
-            Assert.Equal(userDataDir, data.GetProperty("userDataDir").GetString());
-            Assert.Equal(Path.Combine(userDataDir, "Config", "ModsConfig.xml"), data.GetProperty("modsConfigPath").GetString());
-            Assert.True(data.GetProperty("userDataExists").GetBoolean());
-            Assert.True(data.GetProperty("modsConfigExists").GetBoolean());
+            var userData = data.GetProperty("userData");
+            Assert.Equal(userDataDir, userData.GetProperty("userDataDir").GetString());
+            Assert.Equal(Path.Combine(userDataDir, "Config"), userData.GetProperty("configDir").GetString());
+            Assert.Equal(Path.Combine(userDataDir, "Config", "ModsConfig.xml"), userData.GetProperty("modsConfigPath").GetString());
+            Assert.True(userData.GetProperty("userDataExists").GetBoolean());
+            Assert.True(userData.GetProperty("modsConfigExists").GetBoolean());
+        }
+        finally
+        {
+            ServiceLocator.SetTestProvider(_provider);
+        }
+    }
+
+    [Fact]
+    public void GetGameInfo_UserDataDirMissing_ReportsExistsFalse()
+    {
+        // UserDataDirOverride 指向不存在的目录：userData 仍返回，但存在标记为 false。
+        var gameDir = _temp.CreateDir("game-ud2");
+        _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
+
+        var options = new RimworldLocatorOptions
+        {
+            GameDir = gameDir,
+            UserDataDirOverride = Path.Combine(_temp.Path, "no-user-data"),
+            UseRegistry = false,
+            UseDefaultCandidates = false
+        };
+        var services = new ServiceCollection();
+        services.AddSingleton(options);
+        services.AddSingleton<RimworldLocator>();
+        services.AddSingleton<ModCatalogService>();
+        using var provider = services.BuildServiceProvider();
+        ServiceLocator.SetTestProvider(provider);
+        try
+        {
+            var json = GetGameInfoTool.GetGameInfo();
+            using var doc = JsonDocument.Parse(json);
+            var data = doc.RootElement.GetProperty("data");
+            var userData = data.GetProperty("userData");
+            Assert.False(userData.GetProperty("userDataExists").GetBoolean());
+            Assert.False(userData.GetProperty("modsConfigExists").GetBoolean());
         }
         finally
         {
