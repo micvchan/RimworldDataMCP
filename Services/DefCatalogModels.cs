@@ -355,6 +355,9 @@ public sealed record DefDatabaseState
     public List<string>? AddedFiles { get; init; }
     public List<string>? RemovedFiles { get; init; }
     public required string CachePath { get; init; }
+
+    /// <summary>SQLite 缓存数据库文件大小（字节）；文件缺失时为 0。</summary>
+    public required long DatabaseSizeBytes { get; init; }
     public required bool ActiveModsKnown { get; init; }
 }
 

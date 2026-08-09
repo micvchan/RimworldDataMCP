@@ -382,7 +382,7 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
         payload = call_tool(client, "initialize_def_database")
         check(payload["status"] == "ok", "基线初始化应成功")
         check(payload["data"]["updateMode"] == "full", f"首次初始化应为 full，实际: {payload['data']['updateMode']}")
-        print("[ok] 基线全量构建（full，写入缓存指纹）")
+        print(f"[ok] 基线全量构建（full，写入缓存指纹）db={format_bytes(payload['data'].get('databaseSizeBytes'))}")
         proc.terminate()
         try:
             proc.wait(timeout=10)
@@ -405,7 +405,8 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
             data["changedFiles"] and any(f.endswith("Override.xml") for f in data["changedFiles"]),
             f"changedFiles 应含 Override.xml 相对路径，实际: {data['changedFiles']}",
         )
-        print(f"[ok] initialize_def_database（incremental，changedFiles={data['changedFiles']}）")
+        print(f"[ok] initialize_def_database（incremental，changedFiles={data['changedFiles']}）"
+              f" db={format_bytes(data.get('databaseSizeBytes'))}")
 
         # 4) 增量确实生效：有效 Def 的 label 更新为 knife mk3。
         payload = call_tool(client, "get_def_data", {"defName": "MeleeWeapon_Knife"})
@@ -417,7 +418,7 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
         payload = call_tool(client, "initialize_def_database")
         data = payload["data"]
         check(data["updateMode"] == "cache-hit", f"增量后指纹应已更新，再次初始化应为 cache-hit，实际: {data['updateMode']}")
-        print("[ok] 增量后指纹更新（再次 initialize=cache-hit）")
+        print(f"[ok] 增量后指纹更新（再次 initialize=cache-hit）db={format_bytes(data.get('databaseSizeBytes'))}")
     except CheckFailed:
         if stderr_lines:
             print("--- 增量冒烟服务器 stderr ---", file=sys.stderr)
@@ -500,6 +501,21 @@ def format_timings(data: dict) -> str:
         f"diff={t.get('diffMs', 0)}ms",
     ]
     return " ".join(parts)
+
+
+def format_bytes(n: int) -> str:
+    """把字节数格式化为人类可读（B/KB/MB/GB）；非法输入回退 '?'。"""
+    try:
+        size = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    if size < 0:
+        return "?"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.1f}{unit}" if unit != "B" else f"{int(size)}B"
+        size /= 1024
+    return "?"
 
 
 def xpath_perf_queries(client: McpClient, perf: list[tuple[str, float]], knife_package_id: str) -> None:
@@ -617,7 +633,8 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(data["typeCount"] > 0, "typeCount 应大于 0")
     check(str(data["cachePath"]).endswith("defdb.db"), "cachePath 应指向 defdb.db")
     print(f"[ok] initialize_def_database(forceRefresh=true) updateMode={data['updateMode']} "
-          f"defCount={data['defCount']} 服务端buildDurationMs={data['buildDurationMs']} "
+          f"defCount={data['defCount']} db={format_bytes(data.get('databaseSizeBytes'))} "
+          f"服务端buildDurationMs={data['buildDurationMs']} "
           f"阶段[{format_timings(data)}] 墙钟={ms_full:.0f}ms")
 
     # --- 初始化：缓存命中（同一进程内再次调用；verbose=true 显示服务端各阶段耗时）---
@@ -627,6 +644,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(data2["updateMode"] == "cache-hit", f"二次初始化应为 cache-hit，实际: {data2['updateMode']}")
     check(ms_hit < ms_full, f"cache-hit 应快于 full（full={ms_full:.0f}ms, hit={ms_hit:.0f}ms）")
     print(f"[ok] initialize_def_database（cache-hit）服务端buildDurationMs={data2['buildDurationMs']} "
+          f"db={format_bytes(data2.get('databaseSizeBytes'))} "
           f"阶段[{format_timings(data2)}] 墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
 
     if test_inactive:
@@ -663,6 +681,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                        lambda: ok(call_tool(client, "get_def_data", {"defName": KNOWN_DEF}),
                                                   "get_def_data(includeInactive 后查询)"))
         print(f"[ok] includeInactive 构建 updateMode={inc['updateMode']} defCount={inc_count} "
+              f"db={format_bytes(inc.get('databaseSizeBytes'))} "
               f"服务端buildDurationMs={inc['buildDurationMs']} 阶段[{format_timings(inc)}] 墙钟={ms_inc:.0f}ms")
 
         # --- 激活/未激活拆分对比（仅激活 full vs 含未激活，各一次构建）---
@@ -673,6 +692,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
         for tag, st, ms in (("仅激活", data, ms_full), ("含未激活", inc, ms_inc)):
             print(f"     {tag}: def={st['defCount']} tpl={st['templateCount']} patch={st['patchOperationCount']} "
                   f"patchFile={st['patchFileCount']} type={st['typeCount']} packs={st['contentPackCounts']} "
+                  f"db={format_bytes(st.get('databaseSizeBytes'))} "
                   f"构建={ms:.0f}ms(服务端{st['buildDurationMs']}ms)")
         d_def = inc_count - data["defCount"]
         d_tpl = inc["templateCount"] - data["templateCount"]

@@ -210,6 +210,7 @@ public sealed class DefCatalogService
                 AddedFiles = addedFiles,
                 RemovedFiles = removedFiles,
                 CachePath = _cacheStore?.CachePath ?? DefaultCachePath(),
+                DatabaseSizeBytes = GetDatabaseSizeBytes(_cacheStore?.CachePath ?? DefaultCachePath()),
                 ActiveModsKnown = activeModsKnown
             };
         }
@@ -2372,12 +2373,19 @@ public sealed class DefCatalogService
         _ => null
     };
 
-    /// <summary>默认缓存目录（Task 4 接入真实 SQLite 存储）。</summary>
+    /// <summary>默认缓存路径：与服务器同目录（程序集基目录）下的 defdb.db（无缓存存储时的兜底报告）。</summary>
     private static string DefaultCachePath()
+        => Path.Combine(AppContext.BaseDirectory, "defdb.db");
+
+    /// <summary>缓存数据库文件大小（字节）；文件缺失或不可访问返回 0。</summary>
+    private static long GetDatabaseSizeBytes(string cachePath)
     {
-        var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(baseDir)) baseDir = Path.GetTempPath();
-        return Path.Combine(baseDir, "RimworldDataServer", "DefDbCache", "defdb.db");
+        try
+        {
+            return File.Exists(cachePath) ? new FileInfo(cachePath).Length : 0;
+        }
+        catch (IOException) { return 0; }
+        catch (UnauthorizedAccessException) { return 0; }
     }
 
     // ------------------------------------------------------------------

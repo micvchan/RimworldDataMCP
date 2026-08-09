@@ -26,7 +26,7 @@ public partial class Program
         - list_languages：列出目前所有可用语言：返回全部已加载语言的 friendlyNameEnglish（按 folderName 排序）与当前激活语言（friendlyNameEnglish，读用户数据目录 Config/Prefs.xml 的 langFolderName，缺失/无效回退默认语言 English）。
         - find_keyed_translation：参数 query（必填）、language（默认激活语言）、limit；在指定语言的 Keyed 键值对翻译中按 key（精确100/前缀80/包含60）或 value（包含40）匹配，返回每条所在文件 file/filePath、行号 line、来源 mod 与 matchScore。
         说明：游戏/创意工坊目录可自动定位（Steam 注册表 + libraryfolders.vdf），也可通过启动参数 --game-dir / --workshop-dir 显式指定（显式路径优先）。激活 mod 列表读取用户数据目录的 Config/ModsConfig.xml。同一包名同时存在于本地 Mods 与创意工坊时，本地优先；若包名仍有重复，请改用目录名。
-        Def 数据库：默认按当前版本构建并持久化到 SQLite（--def-db-cache-dir 可指定缓存目录，默认 %LOCALAPPDATA%\RimworldDataServer\DefDbCache）。增量更新语义：XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新，forceRefresh=true 才全量重建。搜索：统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。继承机制：复刻游戏 Verse.XmlInheritance——全局按 ModsConfig 顺序分配的 loadOrder 选择父节点，Inherit="False" 整体替换、标量覆盖、li 追加、同名递归合并；补丁相关性用游戏同款 XPath 求值判断：在统一 Defs 文档（全部原始 def/模板节点合并，复刻 CombineIntoUnifiedXML）上 SelectNodes 求值，支持命中单个或多个 Def（不执行补丁）。
+        Def 数据库：默认按当前版本构建并持久化到 SQLite（--def-db-cache-dir 可指定缓存目录，默认与服务器同目录，defdb.db 直接位于服务器可执行文件旁）。增量更新语义：XML 文件变化（mtime/长度或增减）仅重新解析受影响文件并部分更新，forceRefresh=true 才全量重建。搜索：统一内存线性扫描（搜索频率低，初始化优先，无 SQLite/FTS 加速）。继承机制：复刻游戏 Verse.XmlInheritance——全局按 ModsConfig 顺序分配的 loadOrder 选择父节点，Inherit="False" 整体替换、标量覆盖、li 追加、同名递归合并；补丁相关性用游戏同款 XPath 求值判断：在统一 Defs 文档（全部原始 def/模板节点合并，复刻 CombineIntoUnifiedXML）上 SelectNodes 求值，支持命中单个或多个 Def（不执行补丁）。
         本地化数据：与 Def 数据库一同构建（语言目录按游戏优先顺序扫描：内容包加载顺序 × 加载目录优先级，同 mod 同语言目录名去重；同一语言可对应多种目录名——目录名或其去括号名与既有语言的任一名称双向一致即并入，list_languages 按 friendlyNameEnglish 去重）。Keyed/DefInjected 按遍历顺序合并，后加载 mod 覆盖（复刻 SetOrAdd）。语言对外标识统一使用 friendlyNameEnglish（LanguageInfo.xml 缺失时由 folderName 派生）；激活语言读取 Config/Prefs.xml 的 langFolderName，翻译缺省回退默认语言 English 再回退原始值。find_keyed_translation 返回的 file/filePath 为该键值对翻译所在文件；get_def_data 注入与 search_defs 翻译搜索均只支持 DefInjected 标量字段（label/description 等），全列表与索引注入不应用。
         """;
 
@@ -37,8 +37,7 @@ public partial class Program
 
     /// <summary>
     /// 解析 Def 数据库缓存目录（--def-db-cache-dir，别名 --defDbCacheDir，支持 --def-db-cache-dir=path 形式）。
-    /// 默认 %LOCALAPPDATA%\RimworldDataServer\DefDbCache（非 Windows 平台用对应 LocalApplicationData；
-    /// 该目录不可用为空时回退 %TEMP%\RimworldDataServer\DefDbCache）。
+    /// 默认与服务器同目录（程序集基目录 AppContext.BaseDirectory），defdb.db 直接位于服务器可执行文件旁。
     /// </summary>
     private static string ResolveDefDbCacheDir(string[] args)
     {
@@ -70,10 +69,7 @@ public partial class Program
         if (!string.IsNullOrWhiteSpace(explicitDir))
             return explicitDir;
 
-        var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(baseDir))
-            baseDir = Path.GetTempPath();
-        return Path.Combine(baseDir, "RimworldDataServer", "DefDbCache");
+        return AppContext.BaseDirectory;
     }
 
     public static async Task Main(string[] args)

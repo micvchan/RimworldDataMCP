@@ -60,7 +60,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `--game-dir <path>` | 显式指定游戏目录，优先于自动定位 |
 | `--workshop-dir <path>` | 显式指定创意工坊目录，优先于自动定位 |
 | `--steam-root <path>` | 显式指定 Steam 根目录（用于库/创意工坊发现） |
-| `--def-db-cache-dir <path>` | 指定 Def 数据库缓存目录（别名 `--defDbCacheDir`，也支持 `--def-db-cache-dir=path` 形式）。默认 `%LOCALAPPDATA%\RimworldDataServer\DefDbCache`（非 Windows 平台用对应 LocalApplicationData，不可用为空时回退临时目录），缓存文件为其中的 `defdb.db` |
+| `--def-db-cache-dir <path>` | 指定 Def 数据库缓存目录（别名 `--defDbCacheDir`，也支持 `--def-db-cache-dir=path` 形式）。默认与服务器同目录（程序集基目录），缓存文件为其中的 `defdb.db` |
 
 只指定 `--game-dir` / `--workshop-dir` 中一个时，另一个目录仍走自动定位。显式路径无效会返回结构化错误，不会静默回退。
 

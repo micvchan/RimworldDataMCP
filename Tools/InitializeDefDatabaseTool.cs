@@ -36,6 +36,7 @@ public static class InitializeDefDatabaseTool
                     templateCount = state.TemplateCount,
                     patchOperationCount = state.PatchOperationCount,
                     languageCount = state.LanguageCount,
+                    databaseSizeBytes = state.DatabaseSizeBytes,
                     changedFiles = state.ChangedFiles,
                     addedFiles = state.AddedFiles,
                     removedFiles = state.RemovedFiles
@@ -61,6 +62,7 @@ public static class InitializeDefDatabaseTool
                 languageCount = state.LanguageCount,
                 keyedCount = state.KeyedCount,
                 defInjectedCount = state.DefInjectedCount,
+                databaseSizeBytes = state.DatabaseSizeBytes,
                 buildDurationMs = state.BuildDurationMs,
                 timings = new
                 {
