@@ -1535,8 +1535,9 @@ public sealed class DefCacheStore
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
+        // INSERT OR REPLACE：同文件重复键（部分 mod 文件内重复）后出现者覆盖（复刻游戏 SetOrAdd 后者生效）。
         cmd.CommandText = """
-            INSERT INTO keyed_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, key, value, is_placeholder)
+            INSERT OR REPLACE INTO keyed_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, key, value, is_placeholder)
             VALUES ($version, $folder_name, $pack_id, $folder_idx, $load_folder, $file, $file_path, $line, $key, $value, $is_placeholder)
             """;
         cmd.Parameters.AddWithValue("$version", version);
@@ -1564,8 +1565,10 @@ public sealed class DefCacheStore
     {
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
+        // INSERT OR REPLACE：同文件重复（同 def 同字段出现多次，部分 mod 文件内重复）后出现者覆盖
+        // （复刻游戏 DefInjectionPackage.SetOrAdd 后者生效）。
         cmd.CommandText = """
-            INSERT INTO def_injected_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, def_type, def_name, field, value, is_placeholder)
+            INSERT OR REPLACE INTO def_injected_raw (version, folder_name, pack_id, folder_idx, load_folder, file, file_path, line, def_type, def_name, field, value, is_placeholder)
             VALUES ($version, $folder_name, $pack_id, $folder_idx, $load_folder, $file, $file_path, $line, $def_type, $def_name, $field, $value, $is_placeholder)
             """;
         cmd.Parameters.AddWithValue("$version", version);

@@ -1566,8 +1566,10 @@ public sealed class DefCatalogService
         XpathAnalyzer? analyzer = null;
         if (recomputePatchMatches)
         {
+            // 并行求值补丁相关性：Match 按 xpath 记忆化（文档构造后不可变，只读并发安全），
+            // 相同 xpath 只求值一次；各补丁仅写自己的关联集合，互不共享状态。
             analyzer = new XpathAnalyzer(ToAnalyzerNodes(defs, templates));
-            foreach (var patch in patches)
+            Parallel.ForEach(patches, patch =>
             {
                 patch.MatchedDefNames.Clear();
                 patch.MatchedTypes.Clear();
@@ -1581,7 +1583,7 @@ public sealed class DefCatalogService
                     if (!typeLevel) patch.MatchedDefNames.UnionWith(r.DefNames);
                     patch.MatchedTypes.UnionWith(r.Types);
                 }
-            }
+            });
         }
 
         // 1. 继承注册：def 与模板统一按 (pack loadOrder, file, seq) 排序；同节点（def+模板）共享 seq，def 在前。

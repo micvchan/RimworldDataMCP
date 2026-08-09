@@ -71,7 +71,7 @@ public sealed class XpathAnalyzer
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, HashSet<string>> _defNamesByType = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, XPathExpression> _compiled = new();
-    private readonly object _gate = new();
+    private readonly ConcurrentDictionary<string, XpathMatchResult> _matchCache = new(StringComparer.Ordinal);
 
     /// <summary>按 (loadOrder, file, seq) 排序后合并全部节点到统一 &lt;Defs&gt; 文档。</summary>
     public XpathAnalyzer(IEnumerable<XpathDefNode> nodes)
@@ -159,8 +159,17 @@ public sealed class XpathAnalyzer
     /// <summary>
     /// 在统一 Defs 文档上求值 xpath（XPath 1.0；元素名/字符串比较大小写敏感，与游戏 SelectNodes 一致）。
     /// 每个匹配节点向上解析到 &lt;Defs&gt; 直接子节点，取其 defName/类型；无效 xpath 返回 IsValid=false。
+    /// 结果按 xpath 字符串记忆化（文档构造后不可变）：同一 xpath 只求值一次；线程安全，可并发调用。
     /// </summary>
     public XpathMatchResult Match(string xpath)
+    {
+        if (_matchCache.TryGetValue(xpath, out var cached)) return cached;
+        var result = MatchCore(xpath);
+        _matchCache.TryAdd(xpath, result);
+        return result;
+    }
+
+    private XpathMatchResult MatchCore(string xpath)
     {
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -178,28 +187,25 @@ public sealed class XpathAnalyzer
         }
 
         int count = 0;
-        lock (_gate)
+        try
         {
-            try
+            var navigator = _document.CreateNavigator();
+            if (navigator == null) return NewInvalid(hasPredicate);
+            var iterator = navigator.Select(expr);
+            while (iterator.MoveNext())
             {
-                var navigator = _document.CreateNavigator();
-                if (navigator == null) return NewInvalid(hasPredicate);
-                var iterator = navigator.Select(expr);
-                while (iterator.MoveNext())
-                {
-                    count++;
-                    if (iterator.Current?.UnderlyingObject is not XmlNode node) continue;
-                    var info = ResolveTopLevelInfo(node);
-                    if (info == null) continue;
-                    if (info.Value.DefName != null) defNames.Add(info.Value.DefName);
-                    if (info.Value.Name != null) templateNames.Add(info.Value.Name);
-                    types.Add(info.Value.Type);
-                }
+                count++;
+                if (iterator.Current?.UnderlyingObject is not XmlNode node) continue;
+                var info = ResolveTopLevelInfo(node);
+                if (info == null) continue;
+                if (info.Value.DefName != null) defNames.Add(info.Value.DefName);
+                if (info.Value.Name != null) templateNames.Add(info.Value.Name);
+                types.Add(info.Value.Type);
             }
-            catch (XPathException)
-            {
-                return NewInvalid(hasPredicate);
-            }
+        }
+        catch (XPathException)
+        {
+            return NewInvalid(hasPredicate);
         }
 
         return new XpathMatchResult
