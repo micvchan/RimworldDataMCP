@@ -16,9 +16,9 @@ public static class ResponseFormatter
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public static string Success<T>(T data)
+    public static string Success<T>(T data, double durationMs)
     {
-        return JsonSerializer.Serialize(new { status = "ok", data }, DefaultOptions);
+        return JsonSerializer.Serialize(new { status = "ok", data, durationMs }, DefaultOptions);
     }
 
     public static string Success()
@@ -26,7 +26,7 @@ public static class ResponseFormatter
         return JsonSerializer.Serialize(new { status = "ok" }, DefaultOptions);
     }
 
-    public static string Error(string code, string message, object? details = null, IEnumerable<ToolErrorHint>? hints = null)
+    public static string Error(string code, string message, object? details = null, IEnumerable<ToolErrorHint>? hints = null, double durationMs = 0)
     {
         var response = new
         {
@@ -39,7 +39,8 @@ public static class ResponseFormatter
                 message = message,
                 details = details,
                 hints = hints
-            }
+            },
+            durationMs = durationMs
         };
 
         return JsonSerializer.Serialize(response, DefaultOptions);
@@ -48,25 +49,26 @@ public static class ResponseFormatter
     /// <summary>Execute an operation and return a formatted response, mapping exceptions to structured errors.</summary>
     public static string TryExecute<T>(Func<T> operation)
     {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            return Success(operation());
+            return Success(operation(), stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (ToolErrorException ex)
         {
-            return Error(ex.Code, ex.Message, ex.DetailsPayload, ex.Hints);
+            return Error(ex.Code, ex.Message, ex.DetailsPayload, ex.Hints, stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (ArgumentException ex)
         {
-            return Error("invalid_argument", "Invalid argument", ex.Message);
+            return Error("invalid_argument", "Invalid argument", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (InvalidOperationException ex)
         {
-            return Error("invalid_operation", "Invalid operation", ex.Message);
+            return Error("invalid_operation", "Invalid operation", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (Exception ex)
         {
-            return Error("internal_error", "Internal error", ex.Message);
+            return Error("internal_error", "Internal error", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
     }
 }

@@ -623,6 +623,8 @@ def measure(label: str, perf: list[tuple[str, float]], fn):
 
 def ok(payload: dict, name: str) -> dict:
     check(payload["status"] == "ok", f"{name} 应成功")
+    check(isinstance(payload.get("durationMs"), (int, float)) and payload["durationMs"] >= 0,
+          f"{name} 应返回消耗毫秒数 durationMs")
     return payload["data"]
 
 

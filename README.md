@@ -69,6 +69,8 @@ dotnet build RimworldDataServer.slnx -c Release
 
 ## 工具参考
 
+> 所有工具响应均为 `{ status, data, durationMs }` 结构：`durationMs`（float）为该次工具调用消耗的毫秒数（小数精度），成功（`status="ok"`）与错误（`status="error"`）响应均包含。
+
 ### 游戏与 mod 定位
 
 #### `get_game_info`

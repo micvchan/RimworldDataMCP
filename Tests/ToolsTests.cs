@@ -74,6 +74,8 @@ public class ToolsTests : IDisposable
         using var doc = JsonDocument.Parse(json);
 
         Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        Assert.True(doc.RootElement.TryGetProperty("durationMs", out var durationMs));
+        Assert.True(durationMs.GetDouble() >= 0, "响应应返回消耗毫秒数 durationMs");
         var data = doc.RootElement.GetProperty("data");
         Assert.True(data.GetProperty("activeOnly").GetBoolean());
 
