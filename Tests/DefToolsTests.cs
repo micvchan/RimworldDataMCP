@@ -164,13 +164,8 @@ public class DefToolsTests : IDisposable
         var chain = data.GetProperty("parentChain").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Equal(new[] { "BaseMeleeWeapon" }, chain);
 
-        // 来源 mod（有效 Def 来自后加载的 ModA）。
-        var mod = data.GetProperty("mod");
-        Assert.Equal("Author.ModA", mod.GetProperty("packageId").GetString());
-        Assert.Equal("Mod A", mod.GetProperty("name").GetString());
-        Assert.Equal("ModA", mod.GetProperty("directoryName").GetString());
-        Assert.Equal("Local", mod.GetProperty("source").GetString());
-        Assert.EndsWith("ModA", mod.GetProperty("path").GetString()!, StringComparison.OrdinalIgnoreCase);
+        // 来源 mod（有效 Def 来自后加载的 ModA）：仅返回 "包名 (Source)"。
+        Assert.Equal("Author.ModA (Local)", data.GetProperty("mod").GetString());
 
         Assert.EndsWith("Override.xml", data.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
 
@@ -178,13 +173,12 @@ public class DefToolsTests : IDisposable
         Assert.Equal(1, data.GetProperty("patchCount").GetInt32());
         Assert.Equal(1, data.GetProperty("typeLevelPatchCount").GetInt32());
 
-        // 多来源 → definingSources 列出全部来源（loadOrder 升序：Core 在前，ModA 在后）。
+        // 多来源 → definingSources 列出全部来源（loadOrder 升序：Core 在前，ModA 在后；mod 仅包名+来源）。
         var sources = data.GetProperty("definingSources");
         Assert.Equal(2, sources.GetArrayLength());
-        Assert.Equal("ludeon.rimworld", sources[0].GetProperty("packageId").GetString());
-        Assert.Equal("Game", sources[0].GetProperty("source").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", sources[0].GetProperty("mod").GetString());
         Assert.Equal(0, sources[0].GetProperty("loadOrder").GetInt32());
-        Assert.Equal("Author.ModA", sources[1].GetProperty("packageId").GetString());
+        Assert.Equal("Author.ModA (Local)", sources[1].GetProperty("mod").GetString());
         Assert.Equal(1, sources[1].GetProperty("loadOrder").GetInt32());
         Assert.True(sources[1].TryGetProperty("filePath", out _));
 
@@ -209,7 +203,7 @@ public class DefToolsTests : IDisposable
         var data = doc.RootElement.GetProperty("data");
         Assert.Equal("MeleeWeapon_Sword", data.GetProperty("defName").GetString());
         Assert.Equal("sword", data.GetProperty("label").GetString());
-        Assert.Equal("ludeon.rimworld", data.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", data.GetProperty("mod").GetString());
         Assert.False(data.TryGetProperty("definingSources", out _));
 
         // 继承 label：Sword 自身有 label，不受父影响。
@@ -235,7 +229,7 @@ public class DefToolsTests : IDisposable
         Assert.Equal("BaseMeleeWeapon", t.GetProperty("name").GetString());
         Assert.Equal("ThingDef", t.GetProperty("type").GetString());
         Assert.True(t.GetProperty("isAbstract").GetBoolean());
-        Assert.Equal("ludeon.rimworld", t.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", t.GetProperty("mod").GetString());
         Assert.EndsWith("Base.xml", t.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         // Name-only 模板无 defName → 字段省略。
         Assert.False(t.TryGetProperty("defName", out _));
@@ -263,13 +257,13 @@ public class DefToolsTests : IDisposable
 
         var core = data.GetProperty("templates")[0];
         Assert.Equal("MeleeWeapon_Knife", core.GetProperty("defName").GetString());
-        Assert.Equal("ludeon.rimworld", core.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", core.GetProperty("mod").GetString());
         Assert.EndsWith($"Defs{System.IO.Path.DirectorySeparatorChar}Weapons.xml", core.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         // 纯 Def（无 Name 属性）→ name 字段省略。
         Assert.False(core.TryGetProperty("name", out _));
 
         var modA = data.GetProperty("templates")[1];
-        Assert.Equal("Author.ModA", modA.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("Author.ModA (Local)", modA.GetProperty("mod").GetString());
 
         // 继承前的原始 XML：Core 自身定义了 statBases/MoveSpeed=2 与 comps k1。
         var coreXml = core.GetProperty("xml").GetString()!;
@@ -380,7 +374,7 @@ public class DefToolsTests : IDisposable
         Assert.Equal("defName", p0.GetProperty("matchLevel").GetString());
         Assert.Single(p0.GetProperty("xpaths").EnumerateArray());
         Assert.Equal("Defs/ThingDef[defName=\"MeleeWeapon_Knife\"]/statBases", p0.GetProperty("xpaths")[0].GetString());
-        Assert.Equal("ludeon.rimworld", p0.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", p0.GetProperty("mod").GetString());
         Assert.EndsWith("CorePatch.xml", p0.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("PatchOperationAdd", p0.GetProperty("xml").GetString()!);
 

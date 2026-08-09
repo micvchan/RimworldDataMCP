@@ -241,7 +241,7 @@ public class LocalizationTests : LocalizationTestBase
         Assert.Equal("你好", m0.GetProperty("value").GetString());
         Assert.Equal("ChineseSimplified", m0.GetProperty("language").GetString());
         Assert.Equal(100, m0.GetProperty("matchScore").GetInt32());
-        Assert.Equal("Author.ModA", m0.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("Author.ModA (Local)", m0.GetProperty("mod").GetString());
         Assert.EndsWith("ChineseSimplified.xml", m0.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
         doc1.Dispose();
 

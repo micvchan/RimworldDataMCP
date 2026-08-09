@@ -93,7 +93,7 @@ public class TarLocalizationTests : LocalizationTestBase
         Assert.Equal("Greeting", m.GetProperty("key").GetString());
         Assert.Equal("Привет", m.GetProperty("value").GetString());
         Assert.Contains(".tar!/", m.GetProperty("filePath").GetString(), StringComparison.Ordinal);
-        Assert.Equal("ludeon.rimworld", m.GetProperty("mod").GetProperty("packageId").GetString());
+        Assert.Equal("ludeon.rimworld (Game)", m.GetProperty("mod").GetString());
     }
 
     [Fact]

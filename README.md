@@ -6,7 +6,7 @@ RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol
 2. **Def 数据数据库**：覆盖「游戏数据 + 本地 mod + 创意工坊 mod」的全部 Def（XML），按游戏 `Verse.XmlInheritance` 语义处理 XML 继承，以游戏同款 XPath 求值判断补丁相关性（不执行补丁），构建后持久化为单个 SQLite 缓存文件（`defdb.db`），支持以 XML 文件为单位的增量更新。搜索统一走内存路径（初始化优先，搜索频率低，不建 SQLite/FTS 索引）。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录——**DefInjected**（按 defName 注入的 Def 字段翻译）与 **Keyed**（键值对翻译），复刻游戏 `LanguageDatabase` / `LoadedLanguage` / `DefInjectionPackage` 语义，随 `defdb.db` 一起持久化与增量更新。
 
-典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_assemblies` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
+典型工作流：`get_game_info` / `list_mods` / `search_mods` 定位目标 → `get_mod_info` 拿到程序集路径 → DecompilerServer `load_assembly` 反编译分析；`initialize_def_database` 构建 Def 数据库后，`get_def_data` / `get_def_template` / `get_def_patches` / `search_defs` / `search_def_templates` / `list_defs_by_type` / `list_languages` / `find_translation` 检索 Def 与翻译数据。
 
 ---
 
@@ -178,7 +178,7 @@ dotnet build RimworldDataServer.slnx -c Release
 
 > 游戏本体内容包与 mod 形式相同纳入统一搜索（`source=Game`）：如搜索 `core`、`ludeon.rimworld`、`royalty` 可命中原版 Core 与官方 DLC，`path` 指向 `<游戏目录>/Data/<目录名>`。
 
-#### `get_mod_assemblies`
+#### `get_mod_info`
 
 按 mod 的包名（packageId）或目录名解析 mod，返回该 mod 在指定游戏版本下**实际会加载**的程序集（`*.dll`）绝对路径，可直接传给 `load_assembly(assemblyPath=...)`。默认按当前游戏版本（`Version.txt`）解析；`version` 可指定其他版本，`groupByVersion=true` 可按加载目录分组。
 
@@ -280,11 +280,11 @@ dotnet build RimworldDataServer.slnx -c Release
 | `parentName` | string | 直接父模板 Name |
 | `parentChain` | string[] | 祖先链（最根祖先在前） |
 | `inheritanceDepth` | int | ParentName 跳数 |
-| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`、`brrainz.harmony (Local)`）；完整信息（name/directoryName/path 等）用 `get_mod_info` 查询 |
 | `filePath` | string | 文件绝对路径 |
 | `patchCount` | int | defName 精确命中的补丁操作数 |
 | `typeLevelPatchCount` | int | 类型级命中数 |
-| `definingSources` | object[] | 同一 defName 多于一个来源时列出（含 `loadOrder` int）；否则省略 |
+| `definingSources` | object[] | 同一 defName 多于一个来源时列出（每项含 `mod`（`包名 (Source)`）、`filePath`、`loadOrder` int）；否则省略 |
 | `translationLanguage` | string | `injectTranslation=true` 时实际注入所用语言（缺翻译回退默认语言 English） |
 | `xml` | string | 继承合并后的完整 XML；`injectTranslation=true` 时为注入翻译后的结果 |
 
@@ -324,7 +324,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `defName` | string | Def 名称（无则省略） |
 | `type` | string | 类型 |
 | `isAbstract` | boolean | 是否抽象 |
-| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
 | `filePath` | string | 文件绝对路径 |
 | `xml` | string | 继承前原始 XML |
 
@@ -408,7 +408,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `operation` | string | 操作类名（如 `PatchOperationAdd`） |
 | `xpaths` | string[] | 该操作含有的全部 xPath（含 Sequence/Conditional 嵌套） |
 | `matchLevel` | string | `defName` / `type` |
-| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
 | `filePath` | string | 文件绝对路径 |
 | `xml` | string | 完整操作 XML |
 
@@ -540,7 +540,7 @@ dotnet build RimworldDataServer.slnx -c Release
 | `isPlaceholder` | boolean | 是否为占位符 |
 | `line` | int | 所在文件行号 |
 | `filePath` | string | 文件绝对路径 |
-| `mod` | object | 来源 mod（`packageId`/`name`/`directoryName`/`source`/`path`，均 string） |
+| `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`）；完整信息用 `get_mod_info` 查询 |
 | `matchScore` | int | 匹配度（见上文评分规则） |
 
 参数：

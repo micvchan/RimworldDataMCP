@@ -37,14 +37,7 @@ public static class GetDefPatchesTool
                     operation = p.Operation,
                     xpaths = p.XPaths,
                     matchLevel = p.MatchedDefNames.Contains(def.DefName) ? "defName" : "type",
-                    mod = new
-                    {
-                        packageId = p.Pack.PackageId,
-                        name = p.Pack.Name,
-                        directoryName = p.Pack.DirectoryName,
-                        source = p.Pack.Kind,
-                        path = p.Pack.RootPath
-                    },
+                    mod = $"{p.Pack.PackageId} ({p.Pack.Kind})",
                     filePath = p.FilePath,
                     xml = p.RawXml
                 })

@@ -66,14 +66,7 @@ public static class GetDefTemplateTool
                     defName = t.DefName,
                     type = t.Type,
                     isAbstract = t.IsAbstract,
-                    mod = new
-                    {
-                        packageId = t.Pack.PackageId,
-                        name = t.Pack.Name,
-                        directoryName = t.Pack.DirectoryName,
-                        source = t.Pack.Kind,
-                        path = t.Pack.RootPath
-                    },
+                    mod = $"{t.Pack.PackageId} ({t.Pack.Kind})",
                     filePath = t.FilePath,
                     xml = t.RawXml
                 })
@@ -87,14 +80,7 @@ public static class GetDefTemplateTool
         defName = d.DefName,
         type = d.Type,
         isAbstract = d.IsAbstract,
-        mod = new
-        {
-            packageId = d.Pack.PackageId,
-            name = d.Pack.Name,
-            directoryName = d.Pack.DirectoryName,
-            source = d.Pack.Kind,
-            path = d.Pack.RootPath
-        },
+        mod = $"{d.Pack.PackageId} ({d.Pack.Kind})",
         filePath = d.FilePath,
         xml = d.RawXml
     };

@@ -22,7 +22,7 @@ public partial class Program
         - get_def_patches 返回可能影响目标 Def 的补丁
 
         典型工作流：
-        - 反编译 mod 代码：get_game_info 确认安装与版本 → list_mods（已激活概览）或 search_mods（按名称/正则定位）找到目标 mod → get_mod_assemblies 取该 mod 在指定版本下实际加载的 *.dll 路径 → 交给 DecompilerServer 的 load_assembly(assemblyPath) 反编译分析。
+        - 反编译 mod 代码：get_game_info 确认安装与版本 → list_mods（已激活概览）或 search_mods（按名称/正则定位）找到目标 mod → get_mod_info 取该 mod 在指定版本下实际加载的 *.dll 路径 → 交给 DecompilerServer 的 load_assembly(assemblyPath) 反编译分析。
         - 查询 Def 数据：search_defs 按 defName/label/description（或 XPath 表达式）搜索有效 Def → get_def_data 查看继承合并后的完整 XML（injectTranslation=true 注入翻译）→ get_def_patches 查看可能影响它的补丁 → 需要未继承的原始定义时用 get_def_template / search_def_templates → 按类型枚举用 list_defs_by_type。
         - 查询翻译：list_languages 查看可用/激活语言 → find_translation 按字符串定位翻译所在文件（Keyed 键值对或 DefInjected 注入翻译），或直接在 get_def_data(injectTranslation=true) / search_defs 中获得翻译文本。
 

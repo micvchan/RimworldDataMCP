@@ -60,25 +60,14 @@ public static class GetDefDataTool
                 parentName = def.ParentName,
                 parentChain = def.ParentChain,
                 inheritanceDepth = def.InheritanceDepth,
-                mod = new
-                {
-                    packageId = def.Pack.PackageId,
-                    name = def.Pack.Name,
-                    directoryName = def.Pack.DirectoryName,
-                    source = def.Pack.Kind,
-                    path = def.Pack.RootPath
-                },
+                mod = $"{def.Pack.PackageId} ({def.Pack.Kind})",
                 filePath = def.FilePath,
                 patchCount = patches.DefNameLevelCount,
                 typeLevelPatchCount = patches.TypeLevelCount,
                 definingSources = allSources.Count > 1
                     ? allSources.Select(s => new
                     {
-                        packageId = s.Pack.PackageId,
-                        name = s.Pack.Name,
-                        directoryName = s.Pack.DirectoryName,
-                        source = s.Pack.Kind,
-                        path = s.Pack.RootPath,
+                        mod = $"{s.Pack.PackageId} ({s.Pack.Kind})",
                         filePath = s.FilePath,
                         loadOrder = s.Pack.LoadOrder
                     })

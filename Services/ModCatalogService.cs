@@ -51,7 +51,7 @@ public class ModCatalogService
                 "ambiguous_mod",
                 $"目录名 '{identifier}' 匹配到多个 mod，请改用完整路径。",
                 details: ToModDetail(dirMatches),
-                hints: new[] { new ToolErrorHint("get_mod_assemblies", new { mod = identifier }, "传入 mod 的完整路径以消除歧义") });
+                hints: new[] { new ToolErrorHint("get_mod_info", new { mod = identifier }, "传入 mod 的完整路径以消除歧义") });
         }
 
         // 标识命中了重复键（有效目录已去重，须查冲突组才能发现重复）→ 歧义，建议用目录名。
@@ -311,7 +311,7 @@ public class ModCatalogService
         throw new ToolErrorException(
             "invalid_version",
             $"无法解析版本 '{version}'，应为 \"major.minor\" 格式（如 \"1.6\"），或省略该参数以使用当前游戏版本。",
-            hints: new[] { new ToolErrorHint("get_mod_assemblies", new { version = "1.6" }, "传入类似 \"1.6\" 的版本号") });
+            hints: new[] { new ToolErrorHint("get_mod_info", new { version = "1.6" }, "传入类似 \"1.6\" 的版本号") });
     }
 
     private ModCatalog Scan(RimworldInstall install)

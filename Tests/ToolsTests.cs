@@ -276,7 +276,7 @@ public class ToolsTests : IDisposable
     }
 
     [Fact]
-    public void GetModAssemblies_CurrentVersionAndGroups()
+    public void GetModInfo_CurrentVersionAndGroups()
     {
         var gameDir = _temp.CreateDir("game3");
         _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
@@ -304,7 +304,7 @@ public class ToolsTests : IDisposable
         try
         {
             // 默认：按当前版本 1.5 解析 → 1.5 + Common + root，排除 1.6。
-            var json = GetModAssembliesTool.GetModAssemblies("ModC");
+            var json = GetModInfoTool.GetModInfo("ModC");
             using var doc = JsonDocument.Parse(json);
             Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
             var data = doc.RootElement.GetProperty("data");
@@ -316,7 +316,7 @@ public class ToolsTests : IDisposable
             Assert.Equal(new[] { "Core.dll", "OneFive.dll", "Shared.dll" }, names);
 
             // groupByVersion=true → 按加载目录分组（优先级：版本目录 > Common > 根目录）。
-            var grouped = GetModAssembliesTool.GetModAssemblies("ModC", groupByVersion: true);
+            var grouped = GetModInfoTool.GetModInfo("ModC", groupByVersion: true);
             using var gdoc = JsonDocument.Parse(grouped);
             var gdata = gdoc.RootElement.GetProperty("data");
             var folders = gdata.GetProperty("groups").EnumerateArray()
@@ -326,7 +326,7 @@ public class ToolsTests : IDisposable
             Assert.Equal(3, gdata.GetProperty("count").GetInt32());
 
             // 显式指定版本 1.6 → 1.6 + Common + root，排除 1.5。
-            var explicitJson = GetModAssembliesTool.GetModAssemblies("ModC", version: "1.6");
+            var explicitJson = GetModInfoTool.GetModInfo("ModC", version: "1.6");
             using var edoc = JsonDocument.Parse(explicitJson);
             var edata = edoc.RootElement.GetProperty("data");
             Assert.Equal("1.6", edata.GetProperty("resolvedVersion").GetString());
@@ -336,7 +336,7 @@ public class ToolsTests : IDisposable
             Assert.Equal(new[] { "Core.dll", "OneSix.dll", "Shared.dll" }, explicitNames);
 
             // 非法版本 → invalid_version。
-            var invalid = GetModAssembliesTool.GetModAssemblies("ModC", version: "abc");
+            var invalid = GetModInfoTool.GetModInfo("ModC", version: "abc");
             using var idoc = JsonDocument.Parse(invalid);
             Assert.Equal("error", idoc.RootElement.GetProperty("status").GetString());
             Assert.Equal("invalid_version", idoc.RootElement.GetProperty("error").GetProperty("code").GetString());
@@ -348,7 +348,7 @@ public class ToolsTests : IDisposable
     }
 
     [Fact]
-    public void GetModAssemblies_LoadFoldersConfig_OverridesAutoResolution()
+    public void GetModInfo_LoadFoldersConfig_OverridesAutoResolution()
     {
         var gameDir = _temp.CreateDir("game-lf");
         _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
@@ -385,7 +385,7 @@ public class ToolsTests : IDisposable
         try
         {
             // loadFolders 配置优先：只加载 OneFive，忽略自动版本目录与根目录。
-            var json = GetModAssembliesTool.GetModAssemblies("ModLF", groupByVersion: true);
+            var json = GetModInfoTool.GetModInfo("ModLF", groupByVersion: true);
             using var doc = JsonDocument.Parse(json);
             var data = doc.RootElement.GetProperty("data");
             Assert.Equal("1.5", data.GetProperty("resolvedVersion").GetString());
@@ -459,7 +459,7 @@ public class ToolsTests : IDisposable
     }
 
     [Fact]
-    public void ListModsAndGetModAssemblies_IncludeGameContentPacks()
+    public void ListModsAndGetModInfo_IncludeGameContentPacks()
     {
         var gameDir = _temp.CreateDir("game-gp");
         _temp.CreateFileIn(gameDir, "Version.txt", "1.5.4104");
@@ -516,8 +516,8 @@ public class ToolsTests : IDisposable
             Assert.Equal("Core", core.GetProperty("directoryName").GetString());
             Assert.True(core.GetProperty("isActive").GetBoolean());
 
-            // get_mod_assemblies：原版内容包直接返回特殊响应（kind=game_content_pack），程序集取自游戏 Managed 目录。
-            var asmJson = GetModAssembliesTool.GetModAssemblies("Core");
+            // get_mod_info：原版内容包直接返回特殊响应（kind=game_content_pack），程序集取自游戏 Managed 目录。
+            var asmJson = GetModInfoTool.GetModInfo("Core");
             using var adoc = JsonDocument.Parse(asmJson);
             Assert.Equal("ok", adoc.RootElement.GetProperty("status").GetString());
             var adata = adoc.RootElement.GetProperty("data");

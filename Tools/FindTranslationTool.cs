@@ -85,12 +85,5 @@ public static class FindTranslationTool
         });
     }
 
-    private static object ToMod(ContentPack pack) => new
-    {
-        packageId = pack.PackageId,
-        name = pack.Name,
-        directoryName = pack.DirectoryName,
-        source = pack.Kind,
-        path = pack.RootPath
-    };
+    private static string ToMod(ContentPack pack) => $"{pack.PackageId} ({pack.Kind})";
 }

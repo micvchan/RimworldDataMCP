@@ -14,7 +14,7 @@
    updateMode=incremental 且 changedFiles/addedFiles/removedFiles 分类正确、defCount 正确
    变化，并验证各查询工具（get_def_data / search_defs 文本与 xpath / list_defs_by_type）
    确实反映增量结果。其余无需修改文件的测试（get_game_info / list_mods / search_mods /
-   get_mod_assemblies / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
+   get_mod_info / Def 数据库只读查询等）已由真实环境冒烟覆盖，故不再于离线伪造目录中重复。
 
 2. 真实环境冒烟 + 性能检测（只读，不修改任何真实游戏/mod/配置文件）：
    启动 RimworldDataServer 时不传 --game-dir/--workshop-dir，由服务器自动探测本机真实的
@@ -480,7 +480,7 @@ def run_incremental_smoke(exe: Path, mock: MockRimworld, cache_dir: Path, user_d
                   and d["parentName"] == "BaseMeleeWeapon" and d["inheritanceDepth"] == 1,
                   f"新 def 应完整解析（ThingDef/machete/BaseMeleeWeapon/depth=1），实际: "
                   f"type={d['type']} label={d['label']!r} parent={d['parentName']} depth={d['inheritanceDepth']}")
-            check(d["mod"]["packageId"] == "Author.A", f"新 def 应来自 ModA，实际: {d['mod']['packageId']}")
+            check(d["mod"] == "Author.A (Local)", f"新 def 应来自 ModA，实际: {d['mod']}")
             s = call_tool(client, "search_defs", {"query": "machete"})["data"]
             check(any(r["defName"] == MACHETE for r in s["results"]),
                   f"search_defs 应命中新 def，实际 total={s['totalMatches']}")
@@ -786,7 +786,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           f"db={format_bytes(data2.get('databaseSizeBytes'))} "
           f"阶段[{format_timings(data2)}] 墙钟={ms_hit:.0f}ms，加速比={ms_full / ms_hit:.1f}x")
 
-    # --- 原版内容包（source=Game）冒烟：search_mods / list_mods / get_mod_assemblies ---
+    # --- 原版内容包（source=Game）冒烟：search_mods / list_mods / get_mod_info ---
     # 原版 Core 与官方 DLC 与 mod 形式相同，三者均应按名称解析到游戏本体内容包。
     (sm, ms_sm) = measure('search_mods(query="core", limit=20) 含原版内容包', perf,
                           lambda: ok(call_tool(client, "search_mods",
@@ -809,11 +809,11 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
           "list_mods 的游戏内容包条目应含 directoryName 与 path")
     print(f"[ok] list_mods 含 {len(game_packs)} 个游戏本体内容包（source=Game），耗时={ms_lm:.0f}ms")
 
-    (am, ms_am) = measure('get_mod_assemblies(mod="Core") 原版特殊响应', perf,
-                          lambda: ok(call_tool(client, "get_mod_assemblies", {"mod": "Core"}),
-                                     "get_mod_assemblies"))
+    (am, ms_am) = measure('get_mod_info(mod="Core") 原版特殊响应', perf,
+                          lambda: ok(call_tool(client, "get_mod_info", {"mod": "Core"}),
+                                     "get_mod_info"))
     check(am.get("kind") == "game_content_pack",
-          f"get_mod_assemblies(Core) 应返回 kind=game_content_pack，实际: {am.get('kind')}")
+          f"get_mod_info(Core) 应返回 kind=game_content_pack，实际: {am.get('kind')}")
     check(am.get("mod", {}).get("source") == "Game", "特殊响应的 mod.source 应为 Game")
     check(am.get("managedDir") and os.path.isdir(am["managedDir"]),
           f"特殊响应应含存在的 managedDir，实际: {am.get('managedDir')}")
@@ -823,7 +823,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(any(Path(p).name == "Assembly-CSharp.dll" for p in asm_paths),
           f"特殊响应 assemblies 应含 Assembly-CSharp.dll，实际: {asm_paths[:5]}")
     check(am.get("count") == len(asm_paths), "特殊响应 count 应与 assemblies 长度一致")
-    print(f"[ok] get_mod_assemblies(Core) kind=game_content_pack managedDir={am['managedDir']} "
+    print(f"[ok] get_mod_info(Core) kind=game_content_pack managedDir={am['managedDir']} "
           f"assemblies={am['count']} 个 耗时={ms_am:.0f}ms")
 
     if test_inactive:
@@ -889,7 +889,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                              "get_def_data(仅激活后查询)"))
         check(d_act.get("label") == d_inc_mode.get("label")
               and d_act.get("parentName") == d_inc_mode.get("parentName")
-              and d_act.get("mod", {}).get("packageId") == d_inc_mode.get("mod", {}).get("packageId"),
+              and d_act.get("mod") == d_inc_mode.get("mod"),
               "includeInactive=true 后查询结果应与仅激活一致（查询默认只查已激活内容）")
         print(f"[ok] 查询隔离：includeInactive=true 初始化后，查询仍只返回已激活内容（耗时={ms_iso:.0f}ms/{ms_cmp:.0f}ms）")
     else:
@@ -903,7 +903,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(d.get("parentName"), "应解析出 parentName")
     check(isinstance(d.get("parentChain"), list) and len(d["parentChain"]) > 0, "parentChain 应非空")
     check(isinstance(d.get("inheritanceDepth"), int), "inheritanceDepth 应为整数")
-    check(d.get("mod", {}).get("packageId"), "应返回来源 mod 的 packageId")
+    check(d.get("mod"), "应返回来源 mod（包名 (Source)）")
     check(d.get("filePath"), "应返回 filePath")
     check(isinstance(d.get("patchCount"), int) and isinstance(d.get("typeLevelPatchCount"), int), "patchCount 应为整数")
     check(d.get("xml") and "<ThingDef" in d["xml"], "xml 应为合并后的完整 Def XML")
@@ -964,7 +964,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     print("[ok] search_defs（invalid_regex 错误路径）")
 
     # --- search_defs：xpath 模式（正确性 + 性能：首次文档构建 / warm 求值对比）---
-    xpath_perf_queries(client, perf, d["mod"]["packageId"])
+    xpath_perf_queries(client, perf, d["mod"].split(" (", 1)[0])
 
     # --- search_def_templates：轻量冒烟（Name 文本搜索）---
     (st, ms_st) = measure('search_def_templates(query="Base")', perf,
@@ -1005,7 +1005,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
                                            {"query": "OK", "language": "English"}), "find_translation(keyed)"))
     check(k["totalMatches"] >= 1, "English Keyed 中应能匹配到 OK")
     km = k["matches"][0]
-    check(km.get("key") and km.get("filePath") and km.get("mod", {}).get("packageId"),
+    check(km.get("key") and km.get("filePath") and km.get("mod"),
           "find_translation 条目应含 key/filePath/mod")
     print(f"[ok] find_translation(OK) kind={k.get('kind')} totalMatches={k['totalMatches']} 首条 key={km['key']} "
           f"filePath={km['filePath']} 耗时={ms:.0f}ms")
