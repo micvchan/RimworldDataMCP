@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -75,11 +76,49 @@ public sealed class XpathAnalyzer
     /// <summary>按 (loadOrder, file, seq) 排序后合并全部节点到统一 &lt;Defs&gt; 文档。</summary>
     public XpathAnalyzer(IEnumerable<XpathDefNode> nodes)
     {
+        var sorted = nodes
+            .OrderBy(n => n.LoadOrder)
+            .ThenBy(n => n.File, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(n => n.Seq)
+            .ToList();
+
+        if (sorted.Count == 0)
+        {
+            _document.AppendChild(_document.CreateElement("Defs"));
+            return;
+        }
+
+        // 快路径：把全部原始 XML 片段拼接为 <Defs>…</Defs> 一次 LoadXml。
+        // 旧实现对每个节点 new XmlDocument + LoadXml + ImportNode(deep) 深拷贝，在数万节点
+        // 规模下（全量构建 index 阶段 / 首次 xpath 查询）占数百 ms；拼接整体解析只需一次 LoadXml。
+        // 片段均来自 XElement.ToString()/测试用例，保证单根良构；整体解析失败或子节点数与输入
+        // 不一致（异常数据）时回退逐节点导入（跳过损坏片段，保持旧行为）。
+        var sb = new StringBuilder();
+        foreach (var node in sorted) sb.Append(node.RawXml);
+        try
+        {
+            _document.LoadXml("<Defs>" + sb + "</Defs>");
+            var children = _document.DocumentElement?.ChildNodes;
+            if (children != null && children.Count == sorted.Count)
+            {
+                // 注意：XmlNodeList 的索引器 [i] 是 O(i) 顺序遍历，不能用于数万节点；
+                // 用 foreach 迭代器（O(1) 步进）逐个子节点配对输入节点。
+                int idx = 0;
+                foreach (XmlNode child in children)
+                {
+                    if (child is not XmlElement el) continue;
+                    RegisterNode(el, sorted[idx]);
+                    idx++;
+                }
+                return;
+            }
+        }
+        catch (XmlException) { /* 拼接解析失败 → 回退逐节点导入 */ }
+
+        // 回退路径：与旧实现一致（每节点独立解析，损坏节点跳过）。
+        _document.RemoveAll();
         _document.AppendChild(_document.CreateElement("Defs"));
-        foreach (var node in nodes
-                     .OrderBy(n => n.LoadOrder)
-                     .ThenBy(n => n.File, StringComparer.OrdinalIgnoreCase)
-                     .ThenBy(n => n.Seq))
+        foreach (var node in sorted)
         {
             XmlElement imported;
             try
@@ -94,15 +133,21 @@ public sealed class XpathAnalyzer
                 continue; // 损坏节点跳过
             }
             _document.DocumentElement!.AppendChild(imported);
-            _nodeInfo[imported] = (node.DefName, node.Name, node.Type);
-            if (node.DefName == null) continue;
-            if (!_defNamesByType.TryGetValue(node.Type, out var set))
-            {
-                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                _defNamesByType[node.Type] = set;
-            }
-            set.Add(node.DefName);
+            RegisterNode(imported, node);
         }
+    }
+
+    /// <summary>登记文档子节点 → (defName/Name/Type) 身份映射 + 类型 defName 集合。</summary>
+    private void RegisterNode(XmlElement el, XpathDefNode node)
+    {
+        _nodeInfo[el] = (node.DefName, node.Name, node.Type);
+        if (node.DefName == null) return;
+        if (!_defNamesByType.TryGetValue(node.Type, out var set))
+        {
+            set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _defNamesByType[node.Type] = set;
+        }
+        set.Add(node.DefName);
     }
 
     /// <summary>统一 &lt;Defs&gt; 文档。</summary>

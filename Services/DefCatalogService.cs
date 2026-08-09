@@ -1118,36 +1118,48 @@ public sealed class DefCatalogService
         var activePackageIds = catalog.ModsConfigPath != null ? catalog.ActivePackageIds : null;
 
         // 2. 加载目录与文件收集（仅 stat；含 Defs/Patches/Languages 三类）。
-        var files = new List<PendingFile>();
-        var seenFileKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var languageDirs = new List<LanguageDir>();
-        long langSeq = 0;
-        foreach (var entry in packEntries)
+        // 按内容包并行收集（目录枚举 + 文件 stat 是 IO 密集）；DirSeq 在合并阶段统一赋号，
+        // 保证语言目录遍历顺序与旧实现（packEntries 顺序）一致。
+        var packResults = new (List<PendingFile> Files, List<LanguageDir> LangDirs)[packEntries.Count];
+        Parallel.For(0, packEntries.Count, i =>
         {
+            var entry = packEntries[i];
             var resolution = ModContentResolver.ResolveLoadFolders(
                 entry.Pack.RootPath, target, versionString, entry.Mod?.LoadFolders, activePackageIds);
+            var localFiles = new List<PendingFile>();
+            var seenFileKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var localLangs = new List<LanguageDir>();
             // 同 mod 内同语言目录名只处理一次（复刻 LanguageDatabase.InitAllMetadata 的 per-mod hashSet）。
             var seenLangDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int folderIdx = 0; folderIdx < resolution.Folders.Count; folderIdx++)
             {
                 var folder = resolution.Folders[folderIdx];
-                CollectFolderFiles(entry.Pack, folder.Path, "Defs", FileKind.Defs, files, seenFileKeys);
-                CollectFolderFiles(entry.Pack, folder.Path, "Patches", FileKind.Patches, files, seenFileKeys);
-                CollectFolderFiles(entry.Pack, folder.Path, "Languages", FileKind.Languages, files, seenFileKeys);
+                CollectFolderFiles(entry.Pack, folder.Path, localFiles, seenFileKeys);
 
                 foreach (var langName in ModContentResolver.CollectLanguageFolderNames(folder.Path))
                 {
                     if (!seenLangDirNames.Add(langName)) continue;
-                    languageDirs.Add(new LanguageDir
+                    localLangs.Add(new LanguageDir
                     {
                         Pack = entry.Pack,
                         LoadFolder = folder.Folder,
                         Path = Path.GetFullPath(Path.Combine(folder.Path, "Languages", langName)),
                         FolderIdx = folderIdx,
-                        DirSeq = langSeq++
+                        DirSeq = 0 // 合并阶段统一赋号
                     });
                 }
             }
+            packResults[i] = (localFiles, localLangs);
+        });
+
+        var files = new List<PendingFile>();
+        var languageDirs = new List<LanguageDir>();
+        long langSeq = 0;
+        foreach (var (pf, pl) in packResults)
+        {
+            files.AddRange(pf);
+            foreach (var ld in pl)
+                languageDirs.Add(ld with { DirSeq = langSeq++ });
         }
 
         var fingerprint = new DefFingerprint
@@ -2173,10 +2185,13 @@ public sealed class DefCatalogService
     // ------------------------------------------------------------------
 
     private static void CollectFolderFiles(
-        ContentPack pack, string folderPath, string contentPath, FileKind kind,
+        ContentPack pack, string folderPath,
         List<PendingFile> files, HashSet<string> seenKeys)
     {
-        foreach (var absPath in ModContentResolver.CollectContentFiles(folderPath, contentPath, "*.xml"))
+        if (!Directory.Exists(folderPath)) return;
+        // 一次遍历整个加载目录（旧实现对 Defs/Patches/Languages 各枚举一次目录树），
+        // 按相对路径首段分类；文件 stat 用同一 FileInfo 实例取 Length + LastWriteTimeUtc（各 1 次 syscall）。
+        foreach (var absPath in Directory.EnumerateFiles(folderPath, "*.xml", SearchOption.AllDirectories))
         {
             // 跳过以 "._" 或 "." 开头的文件（如 ".DS_Store"），与游戏 XmlAssetsInModFolder 一致。
             var fileName = Path.GetFileName(absPath);
@@ -2184,17 +2199,30 @@ public sealed class DefCatalogService
                 continue;
 
             // 同名相对路径（相对加载目录根）高优先级目录优先：保留第一个出现的；统一用 "/" 分隔（规范约定）。
-            var key = Path.GetRelativePath(folderPath, absPath).Replace('\\', '/');
+            var rel = Path.GetRelativePath(folderPath, absPath).Replace('\\', '/');
+            var slash = rel.IndexOf('/');
+            if (slash <= 0) continue; // 加载目录根下的 xml 不属于任何内容类（与旧实现只枚举三个子目录一致）
+            var kind = rel[..slash] switch
+            {
+                "Defs" => FileKind.Defs,
+                "Patches" => FileKind.Patches,
+                "Languages" => FileKind.Languages,
+                _ => (FileKind?)null
+            };
+            if (kind == null) continue; // 跳过 About/ 等其他目录
+
+            var key = rel;
             if (!seenKeys.Add(pack.PackageId + "|" + key)) continue;
 
+            var fi = new FileInfo(absPath);
             files.Add(new PendingFile
             {
                 Pack = pack,
                 Path = absPath,
                 Key = key,
-                Kind = kind,
-                Length = new FileInfo(absPath).Length,
-                MtimeUtcTicks = File.GetLastWriteTimeUtc(absPath).Ticks
+                Kind = kind.Value,
+                Length = fi.Length,
+                MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks
             });
         }
     }

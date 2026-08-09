@@ -627,10 +627,12 @@ public sealed class DefCacheStore
     public const int SearchCandidateLimit = 5000;
 
     /// <summary>
-    /// 搜索候选 defName（DISTINCT，可能超过最终 limit）：defName 前缀/包含走 defs 表 LIKE
-    /// （忽略大小写，通配符转义为字面量）；label 子串走 defs_fts（仅 FTS trigram 可用且 query.Length ≥ 3 时）。
+    /// 搜索候选 defName（DISTINCT，可能超过最终 limit）：trigram 可用且 query.Length ≥ 3 时由 FTS 双表提供——
+    /// defs_fts（defName + label）与 defs_fts_desc（own_description），MATCH（phrase）等价子串匹配，
+    /// 是内存 defName 精确/前缀/包含与 label/description 子串匹配的超集，避免 defs 表 LIKE 全表扫描；
+    /// 否则回退 defs 表 LIKE（忽略大小写，通配符转义为字面量）。
     /// type/mod 过滤下推 SQL（type 忽略大小写；mod 匹配 pack_id 或 content_packs.directory_name，忽略大小写）；
-    /// 两来源 UNION 后按 defs 表复核过滤。空结果返回空列表；
+    /// 来源 UNION 后按 defs 表复核过滤。空结果返回空列表；
     /// 缓存缺失 / 任何 SQLite 或 IO 异常返回 null（调用方回退内存路径）。
     /// </summary>
     public List<string>? SearchDefNames(string version, string query, string? type, string? mod, int limit = SearchCandidateLimit)
@@ -643,9 +645,12 @@ public sealed class DefCacheStore
                 using var conn = OpenConnection();
                 EnsureSchema(conn);
 
-                // trigram 分词下 FTS MATCH（phrase）等价于子串匹配；不满足条件时仅用 defName 来源（label 不参与）。
+                // trigram 分词下 FTS MATCH（phrase）等价于子串匹配（query ≥ 3 字符），是内存
+                // defName 精确/前缀/包含与 label/description 子串匹配的超集；调用方（SearchDefs）
+                // 仅在 trigram 可用时启用 SQLite 路径。此处由 FTS 双表（defs_fts: defName+label、
+                // defs_fts_desc: own_description）直接提供候选，避免 defs 表 LIKE 全表扫描（约 40ms，
+                // 搜索主瓶颈）。trigram 不可用（防御：unicode61 无子串语义）时回退 defs LIKE 原路径。
                 var useFts = _ftsAvailable && _ftsTrigram && query.Length >= 3;
-                var like = EscapeLikePattern(query);
                 var typeClause = string.IsNullOrWhiteSpace(type)
                     ? string.Empty
                     : "AND LOWER(d2.type) = LOWER($type)";
@@ -657,33 +662,50 @@ public sealed class DefCacheStore
                           WHERE cp.version = d2.version AND cp.pack_id = d2.pack_id
                             AND LOWER(cp.directory_name) = LOWER($mod)))
                       """;
-                var ftsSource = useFts
-                    ? "UNION SELECT f.def_name FROM defs_fts f WHERE f.version = $version AND f.defs_fts MATCH $term"
-                    : string.Empty;
-                var sql = $"""
-                    SELECT DISTINCT x.def_name FROM (
-                        SELECT d.def_name FROM defs d
-                        WHERE d.version = $version
-                          AND (d.def_name LIKE $prefix ESCAPE '\'
-                               OR d.def_name LIKE $contains ESCAPE '\'
-                               OR d.own_description LIKE $contains ESCAPE '\')
-                        {ftsSource}
-                    ) x
-                    WHERE EXISTS (
-                        SELECT 1 FROM defs d2
-                        WHERE d2.version = $version AND d2.def_name = x.def_name
-                        {typeClause}
-                        {modClause}
-                    )
-                    LIMIT $limit
-                    """;
+                var sql = useFts
+                    ? $"""
+                      SELECT DISTINCT x.def_name FROM (
+                          SELECT f.def_name FROM defs_fts f WHERE f.version = $version AND f.defs_fts MATCH $term
+                          UNION SELECT g.def_name FROM defs_fts_desc g WHERE g.version = $version AND g.defs_fts_desc MATCH $term
+                      ) x
+                      WHERE EXISTS (
+                          SELECT 1 FROM defs d2
+                          WHERE d2.version = $version AND d2.def_name = x.def_name
+                          {typeClause}
+                          {modClause}
+                      )
+                      LIMIT $limit
+                      """
+                    : $"""
+                      SELECT DISTINCT x.def_name FROM (
+                          SELECT d.def_name FROM defs d
+                          WHERE d.version = $version
+                            AND (d.def_name LIKE $prefix ESCAPE '\'
+                                 OR d.def_name LIKE $contains ESCAPE '\'
+                                 OR d.own_description LIKE $contains ESCAPE '\')
+                      ) x
+                      WHERE EXISTS (
+                          SELECT 1 FROM defs d2
+                          WHERE d2.version = $version AND d2.def_name = x.def_name
+                          {typeClause}
+                          {modClause}
+                      )
+                      LIMIT $limit
+                      """;
 
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = sql;
                 cmd.Parameters.AddWithValue("$version", version);
-                cmd.Parameters.AddWithValue("$prefix", like + "%");
-                cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
-                if (useFts) cmd.Parameters.AddWithValue("$term", BuildFtsTerm(query));
+                if (useFts)
+                {
+                    cmd.Parameters.AddWithValue("$term", BuildFtsTerm(query));
+                }
+                else
+                {
+                    var like = EscapeLikePattern(query);
+                    cmd.Parameters.AddWithValue("$prefix", like + "%");
+                    cmd.Parameters.AddWithValue("$contains", "%" + like + "%");
+                }
                 if (!string.IsNullOrWhiteSpace(type)) cmd.Parameters.AddWithValue("$type", type);
                 if (!string.IsNullOrWhiteSpace(mod)) cmd.Parameters.AddWithValue("$mod", mod);
                 cmd.Parameters.AddWithValue("$limit", limit);
@@ -979,8 +1001,19 @@ public sealed class DefCacheStore
         }
 
         // FTS5：优先 trigram（SQLite ≥ 3.34），否则回退 unicode61；建表失败跳过 FTS（不报错）。
+        // defs_fts 覆盖 defName + 有效 label；defs_fts_desc 覆盖原始 own_description（无继承、可直接迁移回填）。
+        // 两者共同使 trigram 下的搜索候选完全由 FTS 提供，避免 defs 表 LIKE 全表扫描（约 40ms，搜索主瓶颈）。
         try
         {
+            string sqliteVersion;
+            using (var ver = conn.CreateCommand())
+            {
+                ver.CommandText = "SELECT sqlite_version()";
+                sqliteVersion = (string)ver.ExecuteScalar()!;
+            }
+            _ftsTrigram = SqliteVersionAtLeast(sqliteVersion, 3, 34);
+            var tokenizer = _ftsTrigram ? "trigram" : "unicode61";
+
             var hasFtsTable = false;
             using (var check = conn.CreateCommand())
             {
@@ -989,17 +1022,34 @@ public sealed class DefCacheStore
             }
             if (!hasFtsTable)
             {
-                string sqliteVersion;
-                using (var ver = conn.CreateCommand())
-                {
-                    ver.CommandText = "SELECT sqlite_version()";
-                    sqliteVersion = (string)ver.ExecuteScalar()!;
-                }
-                _ftsTrigram = SqliteVersionAtLeast(sqliteVersion, 3, 34);
-                var tokenizer = _ftsTrigram ? "trigram" : "unicode61";
                 using var fts = conn.CreateCommand();
                 fts.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS defs_fts USING fts5(version UNINDEXED, def_name, label, tokenize='{tokenizer}')";
                 fts.ExecuteNonQuery();
+            }
+
+            var hasDescTable = false;
+            using (var check = conn.CreateCommand())
+            {
+                check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts_desc'";
+                hasDescTable = Convert.ToInt64(check.ExecuteScalar()) > 0;
+            }
+            if (!hasDescTable)
+            {
+                using var ftsDesc = conn.CreateCommand();
+                ftsDesc.CommandText = $"CREATE VIRTUAL TABLE IF NOT EXISTS defs_fts_desc USING fts5(version UNINDEXED, def_name, description, tokenize='{tokenizer}')";
+                ftsDesc.ExecuteNonQuery();
+                // 旧缓存升级：defs 已有数据时一次性回填（新空库由 RebuildFtsCore 填充）。
+                using (var tx = conn.BeginTransaction())
+                {
+                    using var backfill = conn.CreateCommand();
+                    backfill.Transaction = tx;
+                    backfill.CommandText = """
+                        INSERT INTO defs_fts_desc(version, def_name, description)
+                        SELECT version, def_name, own_description FROM defs
+                        """;
+                    backfill.ExecuteNonQuery();
+                    tx.Commit();
+                }
             }
             _ftsAvailable = true;
         }
@@ -1101,6 +1151,11 @@ public sealed class DefCacheStore
         cmd.CommandText = "DELETE FROM defs_fts WHERE version = $version";
         cmd.Parameters.AddWithValue("$version", version);
         cmd.ExecuteNonQuery();
+        if (FtsDescTableExists(conn, tx))
+        {
+            cmd.CommandText = "DELETE FROM defs_fts_desc WHERE version = $version";
+            cmd.ExecuteNonQuery();
+        }
     }
 
     private static bool FtsTableExists(SqliteConnection conn, SqliteTransaction tx)
@@ -1108,6 +1163,14 @@ public sealed class DefCacheStore
         using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts'";
+        return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
+    }
+
+    private static bool FtsDescTableExists(SqliteConnection conn, SqliteTransaction tx)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'defs_fts_desc'";
         return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
     }
 
@@ -1382,12 +1445,33 @@ public sealed class DefCacheStore
         cmd.Parameters.AddWithValue("$def_name", string.Empty);
         cmd.Parameters.AddWithValue("$label", DBNull.Value);
         cmd.Prepare();
+
+        // own_description FTS（搜索加速）：与 defs_fts 同批填充。
+        SqliteCommand? descCmd = null;
+        if (FtsDescTableExists(conn, tx))
+        {
+            descCmd = conn.CreateCommand();
+            descCmd.Transaction = tx;
+            descCmd.CommandText = "INSERT INTO defs_fts_desc (version, def_name, description) VALUES ($version, $def_name, $description)";
+            descCmd.Parameters.AddWithValue("$version", version);
+            descCmd.Parameters.AddWithValue("$def_name", string.Empty);
+            descCmd.Parameters.AddWithValue("$description", DBNull.Value);
+            descCmd.Prepare();
+        }
+
         foreach (var (defName, def) in effectiveDefs)
         {
             cmd.Parameters["$def_name"].Value = defName;
             cmd.Parameters["$label"].Value = (object?)def.Label ?? DBNull.Value;
             cmd.ExecuteNonQuery();
+            if (descCmd != null)
+            {
+                descCmd.Parameters["$def_name"].Value = defName;
+                descCmd.Parameters["$description"].Value = (object?)def.OwnDescription ?? DBNull.Value;
+                descCmd.ExecuteNonQuery();
+            }
         }
+        descCmd?.Dispose();
     }
 
     // ------------------------------------------------------------------
