@@ -23,8 +23,6 @@ public sealed partial class DefCatalogService
     private readonly Dictionary<string, DefDatabase> _databases = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<DefRecord, DefDatabase> _defOwners = new(ReferenceEqualityComparer.Instance);
     private IReadOnlyList<string>? _lastParsedFiles;
-    /// <summary>最近一次 Discover 结果：惰性加载语言时按需重解析该语言文件（重启后贡献未保留时）。</summary>
-    private BuildDiscoveryResult? _lastDiscovery;
 
     public DefCatalogService(RimworldLocator locator, ModCatalogService catalog, DefCacheStore? cacheStore = null)
     {
@@ -67,7 +65,6 @@ public sealed partial class DefCatalogService
             var timings = new BuildTimings();
             Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
-            _lastDiscovery = discovery;
             var tarLangCount = discovery.LanguageDirs.Count(d => d.TarPath != null);
             Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count} tarLangs={tarLangCount}");
             var versionKey = discovery.VersionKey;

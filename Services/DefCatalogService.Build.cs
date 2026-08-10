@@ -40,6 +40,10 @@ public sealed partial class DefCatalogService
         // 2. 加载目录与文件收集（仅 stat；含 Defs/Patches/Languages 三类）。
         // 按内容包并行收集（目录枚举 + 文件 stat 是 IO 密集）；DirSeq 在合并阶段统一赋号，
         // 保证语言目录遍历顺序与旧实现（packEntries 顺序）一致。
+        // tar 条目列表缓存：单连接读入内存字典（避免每 tar 一次连接）；枚举到的变更条目收集后单事务写回。
+        var tarEntryCache = _cacheStore?.ReadTarEntries()
+                            ?? new ConcurrentDictionary<string, (long Length, long MtimeTicks, List<string> Names)>(StringComparer.OrdinalIgnoreCase);
+        var pendingTarWrites = new ConcurrentBag<(string TarPath, long Length, long MtimeTicks, List<string> Names)>();
         var packResults = new (List<PendingFile> Files, List<LanguageDir> LangDirs)[packEntries.Count];
         Parallel.For(0, packEntries.Count, i =>
         {
@@ -61,7 +65,7 @@ public sealed partial class DefCatalogService
                 {
                     if (!seenLangDirNames.Add(langFolder.Name)) continue;
                     if (langFolder.IsTar)
-                        CollectTarLanguageFiles(entry.Pack, langFolder.Path, langFolder.Name, localFiles, seenFileKeys);
+                        CollectTarLanguageFiles(entry.Pack, langFolder.Path, langFolder.Name, localFiles, seenFileKeys, tarEntryCache, pendingTarWrites);
                     localLangs.Add(new LanguageDir
                     {
                         Pack = entry.Pack,
@@ -75,6 +79,10 @@ public sealed partial class DefCatalogService
             }
             packResults[i] = (localFiles, localLangs);
         });
+
+        // 单事务写回本次实际枚举过的 tar 条目列表（仅 tar 新增/变化时非空）。
+        if (_cacheStore != null && !pendingTarWrites.IsEmpty)
+            _cacheStore.WriteTarEntries(pendingTarWrites.ToList());
 
         var files = new List<PendingFile>();
         var languageDirs = new List<LanguageDir>();
@@ -120,10 +128,15 @@ public sealed partial class DefCatalogService
         var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in discovery.Packs) packById[p.PackageId] = p;
 
+        // 语言身份先行：据此只加载「默认语言 + 激活语言（Prefs）」的语言文档（语言级惰性加载，
+        // 其余语言查询时按需重解析）；条目级只保留 Keyed/DefInjected（LoadDocuments 内过滤）。
+        var languages = BuildLanguageRecords(discovery);
+        var eager = ComputeEagerFolderNames(languages, ReadPrefsLanguage());
+
         // 并行解析（受 CPU 数约束）；语言文件需要行号（LoadOptions.SetLineInfo），其余 LoadOptions.None。
         // tar 语言包条目按归档分组各打开一次逐条加载。
         var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
-        LoadDocuments(files, parsed);
+        LoadDocuments(FilterLanguageFilesToEager(files, eager, languages), parsed);
 
         var orderedFiles = files
             .OrderBy(f => packById.TryGetValue(f.PackId, out var p) ? p.LoadOrder : int.MaxValue)
@@ -240,9 +253,16 @@ public sealed partial class DefCatalogService
             }
         }
 
-        var localization = ParseLocalization(discovery, files, parsed, packById);
+        var localization = ParseLocalization(discovery, files, parsed, packById, languages);
         return new ParseResult(defs, templates, patches, localization);
     }
+
+    /// <summary>语言文件只需 Keyed/DefInjected（行号 + 翻译条目）；Strings/、LanguageInfo.xml 等
+    /// 条目不索引，跳过 XDocument 加载（指纹仍含全部条目，变更检测不变）。</summary>
+    private static bool IsIndexedLanguageFile(FileFingerprint f)
+        => f.Kind != FileKind.Languages
+           || f.Key.Contains("/Keyed/", StringComparison.OrdinalIgnoreCase)
+           || f.Key.Contains("/DefInjected/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 并行加载文档：真实文件直接读盘（语言文件带行号），tar 语言包按归档分组各打开一次逐条读 XML。
@@ -250,7 +270,7 @@ public sealed partial class DefCatalogService
     /// </summary>
     private void LoadDocuments(IReadOnlyList<FileFingerprint> files, ConcurrentDictionary<string, XDocument> parsed)
     {
-        var realFiles = files.Where(f => !TarLanguageContent.IsTarEntryPath(f.Path)).ToList();
+        var realFiles = files.Where(f => !TarLanguageContent.IsTarEntryPath(f.Path) && IsIndexedLanguageFile(f)).ToList();
         Parallel.ForEach(realFiles, f =>
         {
             try
@@ -262,7 +282,7 @@ public sealed partial class DefCatalogService
             catch (UnauthorizedAccessException) { /* 权限问题跳过 */ }
         });
 
-        var tarFiles = files.Where(f => TarLanguageContent.IsTarEntryPath(f.Path)).ToList();
+        var tarFiles = files.Where(f => TarLanguageContent.IsTarEntryPath(f.Path) && IsIndexedLanguageFile(f)).ToList();
         if (tarFiles.Count == 0) return;
 
         var sw = Stopwatch.StartNew();
@@ -779,7 +799,6 @@ public sealed partial class DefCatalogService
     internal (DefDatabase Db, bool ActiveModsKnown) BuildCore(string? version, bool includeInactive)
     {
         var discovery = Discover(version, includeInactive);
-        _lastDiscovery = discovery;
         return BuildFromDiscovery(discovery);
     }
 

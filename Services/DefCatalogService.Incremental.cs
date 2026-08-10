@@ -76,27 +76,6 @@ public sealed partial class DefCatalogService
                 }
                 list.Add(p);
             }
-            var keyedByFile = new Dictionary<(string PackId, string File), List<KeyedContribution>>(PackFileComparer.Instance);
-            foreach (var c in parsed.Localization.KeyedContributions ?? new List<KeyedContribution>())
-            {
-                if (!keyedByFile.TryGetValue((c.Pack.PackageId, c.File), out var list))
-                {
-                    list = new List<KeyedContribution>();
-                    keyedByFile[(c.Pack.PackageId, c.File)] = list;
-                }
-                list.Add(c);
-            }
-            var defInjectedByFile = new Dictionary<(string PackId, string File), List<DefInjectedContribution>>(PackFileComparer.Instance);
-            foreach (var c in parsed.Localization.DefInjectedContributions ?? new List<DefInjectedContribution>())
-            {
-                if (!defInjectedByFile.TryGetValue((c.Pack.PackageId, c.File), out var list))
-                {
-                    list = new List<DefInjectedContribution>();
-                    defInjectedByFile[(c.Pack.PackageId, c.File)] = list;
-                }
-                list.Add(c);
-            }
-
             var addedKeys = new HashSet<(string PackId, string File)>(PackFileComparer.Instance);
             foreach (var f in diff.Added) addedKeys.Add((f.PackId, f.Key));
 
@@ -112,9 +91,7 @@ public sealed partial class DefCatalogService
                     FileKind = f.Kind,
                     Defs = defsByFile.GetValueOrDefault(fileKey) ?? new List<DefRecord>(),
                     Templates = templatesByFile.GetValueOrDefault(fileKey) ?? new List<TemplateRecord>(),
-                    Patches = patchesByFile.GetValueOrDefault(fileKey) ?? new List<PatchRecord>(),
-                    Keyed = keyedByFile.GetValueOrDefault(fileKey),
-                    DefInjected = defInjectedByFile.GetValueOrDefault(fileKey)
+                    Patches = patchesByFile.GetValueOrDefault(fileKey) ?? new List<PatchRecord>()
                 });
             }
         }

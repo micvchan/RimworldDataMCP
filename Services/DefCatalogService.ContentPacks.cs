@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace RimworldDataServer.Services;
 
 /// <summary>
@@ -179,14 +181,36 @@ public sealed partial class DefCatalogService
     /// </summary>
     private static void CollectTarLanguageFiles(
         ContentPack pack, string tarPath, string langName,
-        List<PendingFile> files, HashSet<string> seenKeys)
+        List<PendingFile> files, HashSet<string> seenKeys,
+        ConcurrentDictionary<string, (long Length, long MtimeTicks, List<string> Names)>? tarEntryCache,
+        ConcurrentBag<(string TarPath, long Length, long MtimeTicks, List<string> Names)>? pendingTarWrites)
     {
-        var entries = TarLanguageContent.EnumerateXmlEntries(tarPath);
-        if (entries.Count == 0) return;
-
+        // tar 条目列表按 (length, mtime) 缓存：stat 未变 → 跳过全包顺序枚举（tar 格式无随机访问）。
         var fi = new FileInfo(tarPath);
         var length = fi.Length;
         var mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+        List<(string Name, long Length)> entries;
+        if (tarEntryCache != null && tarEntryCache.TryGetValue(tarPath, out var cached)
+            && cached.Length == length && cached.MtimeTicks == mtimeTicks)
+        {
+            entries = cached.Names.Select(n => (n, 0L)).ToList();
+        }
+        else
+        {
+            entries = TarLanguageContent.EnumerateXmlEntries(tarPath);
+            if (entries.Count > 0)
+            {
+                // 枚举后重新 stat（与旧实现一致：指纹反映枚举后的 tar），并按新 stat 缓存条目列表。
+                fi.Refresh();
+                length = fi.Length;
+                mtimeTicks = fi.LastWriteTimeUtc.Ticks;
+                var names = entries.Select(e => e.Name).ToList();
+                tarEntryCache?[tarPath] = (length, mtimeTicks, names);
+                pendingTarWrites?.Add((tarPath, length, mtimeTicks, names));
+            }
+        }
+        if (entries.Count == 0) return;
+
         foreach (var (entryName, _) in entries)
         {
             var key = $"Languages/{langName}/{entryName}";

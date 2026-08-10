@@ -422,6 +422,42 @@ public class LocalizationTests : LocalizationTestBase
         Assert.Single(sub);
         Assert.Equal("你好呀", sub[0].Entry.Value);
     }
+
+    /// <summary>
+    /// 回归（问题1）：惰性语言重解析必须使用目标库自身文件集（随 includeInactive 隔离），
+    /// 而非共享的最近一次 Discover——否则先构建仅激活、再查询含未激活库的惰性语言，
+    /// 会漏掉（或反向泄漏）未激活 mod 的翻译。
+    /// </summary>
+    [Fact]
+    public void LazyLoad_IncludeInactive_ReparseUsesOwnDbFileSet()
+    {
+        // ModB 未激活（不在 ModsConfig activeMods 中），仅 includeInactive=true 的库含其语言文件。
+        var modBDir = Path.Combine(GameDir, "Mods", "ModB");
+        Directory.CreateDirectory(Path.Combine(modBDir, "About"));
+        File.WriteAllText(Path.Combine(modBDir, "About", "About.xml"),
+            """<?xml version="1.0" encoding="utf-8"?><ModMetaData><name>Mod B</name><packageId>Author.ModB</packageId></ModMetaData>""");
+        Directory.CreateDirectory(Path.Combine(modBDir, "Languages", "ChineseSimplified", "Keyed"));
+        File.WriteAllText(Path.Combine(modBDir, "Languages", "ChineseSimplified", "Keyed", "ModB.xml"),
+            "<LanguageData><Greeting>你好来自ModB</Greeting><ModBKey>未激活专属</ModBKey></LanguageData>");
+
+        // 先构建 includeInactive=true（库键 version#inactive，含 ModB），再构建仅激活——
+        // 旧实现下共享 _lastDiscovery 会停留在仅激活文件集，导致含未激活库的惰性重解析漏掉 ModB。
+        Catalog.Initialize(includeInactive: true);
+        Catalog.Initialize(includeInactive: false);
+
+        // 中文为惰性语言（无 prefs 时仅默认 English eager）：含未激活库重解析应含 ModB 条目。
+        var zhInactive = Catalog.ResolveLanguage(null, "ChineseSimplified", includeInactive: true)!;
+        var (inactiveItems, _) = Catalog.SearchKeyed("ModBKey", null, zhInactive, 5, includeInactive: true);
+        Assert.Contains(inactiveItems, i => i.Entry.Key == "ModBKey" && i.Entry.Value == "未激活专属");
+
+        // 仅激活库重解析不应含未激活 mod 的翻译（隔离语义）。
+        var zhActive = Catalog.ResolveLanguage(null, "ChineseSimplified", includeInactive: false)!;
+        var (activeItems, _) = Catalog.SearchKeyed("ModBKey", null, zhActive, 5, includeInactive: false);
+        Assert.DoesNotContain(activeItems, i => i.Entry.Key == "ModBKey");
+        // 激活 mod 的中文翻译仍在（ModA 覆盖 Greeting）。
+        var (greeting, _) = Catalog.SearchKeyed("Greeting", null, zhActive, 5, includeInactive: false);
+        Assert.Equal("你好", greeting[0].Entry.Value);
+    }
 }
 
 public class LocalizationActiveLanguageTests : LocalizationTestBase

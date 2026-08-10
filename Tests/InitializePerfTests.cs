@@ -86,7 +86,7 @@ public class InitializePerfTests
     /// 同时报告统一文档构造耗时与 12k xpath 的编译耗时，区分「并行扩展不足」与「单查询本身慢」。
     /// 默认不运行：与其它 includeInactive=true 用例一致，须设置 RIMWORLD_PERF_TESTS=1 且
     /// RIMWORLD_PERF_TESTS_INCLUDE_INACTIVE=1 才会执行（否则打印跳过）。
-    /// 注意，除非用户提出要求否则不要主动运行！
+    /// 若无详细分析Recompute需求则不要运行！
     /// </summary>
     [Fact]
     public async Task RecomputeScaling_SingleVsParallel()

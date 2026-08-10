@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -36,12 +37,6 @@ public sealed record FileChange
 
     /// <summary>文件类别（语言文件走本地化增量；Removed 时由旧指纹提供）。</summary>
     public FileKind FileKind { get; init; } = FileKind.Defs;
-
-    /// <summary>Changed/Added 且为语言文件时提供：Keyed 贡献。</summary>
-    public List<KeyedContribution>? Keyed { get; init; }
-
-    /// <summary>Changed/Added 且为语言文件时提供：DefInjected 贡献。</summary>
-    public List<DefInjectedContribution>? DefInjected { get; init; }
 }
 
 /// <summary>SQLite 行读出的全部记录（重建 DefDatabase 用）。</summary>
@@ -546,6 +541,82 @@ public sealed class DefCacheStore
         }
     }
 
+    /// <summary>一次性读取全部 tar 语言包条目列表缓存（单连接）：tar 路径 → (length, mtime, 条目名)。
+    /// 命中判定在调用方完成（stat 与缓存一致才复用）。tar 条目与版本/模式无关，表不按 version 隔离。</summary>
+    public ConcurrentDictionary<string, (long Length, long MtimeTicks, List<string> Names)> ReadTarEntries()
+    {
+        lock (_gate)
+        {
+            var result = new ConcurrentDictionary<string, (long, long, List<string>)>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using var conn = OpenConnection();
+                EnsureSchema(conn);
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT tar_path, length, mtime_ticks, entries FROM tar_entries";
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var names = JsonSerializer.Deserialize<List<string>>(reader.GetString(3));
+                    if (names == null || names.Count == 0) continue;
+                    result[reader.GetString(0)] = (reader.GetInt64(1), reader.GetInt64(2), names);
+                }
+            }
+            catch (SqliteException) { /* 读取失败按空处理 */ }
+            catch (IOException) { /* 同上 */ }
+            catch (UnauthorizedAccessException) { /* 同上 */ }
+            return result;
+        }
+    }
+
+    /// <summary>批量写回 tar 语言包条目列表缓存（单连接单事务）：覆盖各 tar 的旧行。
+    /// 只传本次 Discover 中实际枚举过的 tar；写入失败不阻断构建（下次全包枚举兜底）。</summary>
+    public void WriteTarEntries(IReadOnlyList<(string TarPath, long Length, long MtimeTicks, List<string> Names)> rows)
+    {
+        if (rows.Count == 0) return;
+        lock (_gate)
+        {
+            try
+            {
+                using var conn = OpenConnection();
+                EnsureSchema(conn);
+                using var tx = conn.BeginTransaction(deferred: false);
+                using (var del = conn.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM tar_entries WHERE tar_path = $p";
+                    var p = del.Parameters.Add("$p", SqliteType.Text);
+                    foreach (var row in rows)
+                    {
+                        p.Value = row.TarPath;
+                        del.ExecuteNonQuery();
+                    }
+                }
+                using (var ins = conn.CreateCommand())
+                {
+                    ins.Transaction = tx;
+                    ins.CommandText = "INSERT INTO tar_entries (tar_path, length, mtime_ticks, entries) VALUES ($p, $l, $m, $e)";
+                    var p = ins.Parameters.Add("$p", SqliteType.Text);
+                    var l = ins.Parameters.Add("$l", SqliteType.Integer);
+                    var m = ins.Parameters.Add("$m", SqliteType.Integer);
+                    var e = ins.Parameters.Add("$e", SqliteType.Text);
+                    foreach (var row in rows)
+                    {
+                        p.Value = row.TarPath;
+                        l.Value = row.Length;
+                        m.Value = row.MtimeTicks;
+                        e.Value = JsonSerializer.Serialize(row.Names);
+                        ins.ExecuteNonQuery();
+                    }
+                }
+                tx.Commit();
+            }
+            catch (SqliteException) { /* 缓存写入失败不影响构建 */ }
+            catch (IOException) { /* 同上 */ }
+            catch (UnauthorizedAccessException) { /* 同上 */ }
+        }
+    }
+
     /// <summary>索引级更新：仅内容包/顺序/元数据变化（文件未变）；重写本地化（顺序变化影响生效条目）。</summary>
     public void UpdateContentPacksAndMeta(string version, DefDatabase db, bool activeModsKnown, string updateMode)
     {
@@ -828,6 +899,14 @@ public sealed class DefCacheStore
                     file TEXT NOT NULL,
                     file_path TEXT NOT NULL,
                     PRIMARY KEY (version, folder_name, def_type, def_name, field)
+                );
+                -- tar 语言包条目列表缓存：按 (length, mtime) 判定 tar 未变则跳过全包枚举
+                -- （tar 指纹语义与 cache_files 一致：length+mtime 不变即视为内容不变）。
+                CREATE TABLE IF NOT EXISTS tar_entries (
+                    tar_path TEXT PRIMARY KEY,
+                    length INTEGER NOT NULL,
+                    mtime_ticks INTEGER NOT NULL,
+                    entries TEXT NOT NULL
                 );
                 -- 旧缓存清理：生效条目以内存合并结果为准（WriteLocalization 直接落库），
                 -- 不再保留 raw 贡献表与 SQL 端 RecomputeEffective 重算路径。

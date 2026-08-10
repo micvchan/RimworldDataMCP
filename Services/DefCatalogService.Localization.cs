@@ -227,8 +227,8 @@ public sealed partial class DefCatalogService
 
     /// <summary>
     /// 惰性加载目标语言的生效条目（Keyed/DefInjected）到内存索引。
-    /// 数据来源：构建期保留的贡献（同进程，零 I/O）或按需重解析该语言文件（重启后，
-    /// 缓存仅落默认+激活两语言，其余语言文件仍在磁盘）。幂等；须在 _gate 锁内调用。
+    /// 构建期只合并默认+激活语言；其余语言（惰性）首次查询时按需重解析其文件（文件集取自
+    /// db 自身指纹，随 (version, includeInactive) 隔离）。幂等；须在 _gate 锁内调用。
     /// </summary>
     private void EnsureLanguageLoaded(DefDatabase db, LanguageRecord lang)
     {
@@ -237,24 +237,7 @@ public sealed partial class DefCatalogService
         {
             if (db.Localization.KeyedByLang.ContainsKey(langId)) return;
 
-            List<KeyedContribution> keyed;
-            List<DefInjectedContribution> inj;
-            if (db.Localization.KeyedContributions.Count > 0)
-            {
-                // 同进程构建：贡献已保留，直接按语言过滤合并（与全量构建合并规则一致）。
-                keyed = new List<KeyedContribution>();
-                foreach (var c in db.Localization.KeyedContributions)
-                    if (SameLanguage(c.Language, lang)) keyed.Add(c);
-                inj = new List<DefInjectedContribution>();
-                foreach (var c in db.Localization.DefInjectedContributions)
-                    if (SameLanguage(c.Language, lang)) inj.Add(c);
-            }
-            else
-            {
-                // 重启后（缓存加载路径）：贡献未保留，按需重解析该语言文件。
-                (keyed, inj) = ReparseLanguage(db, lang);
-            }
-
+            var (keyed, inj) = ReparseLanguage(db, lang);
             var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in db.ContentPacks) packById[p.PackageId] = p;
             MergeKeyedContributions(db.Localization.KeyedByLang, keyed, packById);
@@ -267,23 +250,16 @@ public sealed partial class DefCatalogService
         }
     }
 
-    private static bool SameLanguage(LanguageRecord a, LanguageRecord b)
-        => string.Equals(a.FolderName, b.FolderName, StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>按需重解析单个语言的文件 → 贡献（重启后惰性加载；复用最近一次 Discover 结果）。</summary>
+    /// <summary>按需重解析单个语言的文件 → 贡献（重启后惰性加载）。
+    /// 文件集取自 db 自身指纹（随 (version, includeInactive) 隔离），而非共享的最近一次 Discover 结果，
+    /// 避免混用其它模式/版本的发现文件集（如未激活 mod 翻译泄漏进仅激活查询）。</summary>
     private (List<KeyedContribution> Keyed, List<DefInjectedContribution> DefInjected) ReparseLanguage(DefDatabase db, LanguageRecord lang)
     {
-        var discovery = _lastDiscovery;
-        if (discovery == null)
-        {
-            discovery = Discover(db.Version, includeInactive: false);
-            _lastDiscovery = discovery;
-        }
         var dirs = new Dictionary<(string PackId, string DirPath), LanguageDir>();
         foreach (var dir in lang.Dirs) dirs[(dir.Pack.PackageId, dir.Path)] = dir;
         if (dirs.Count == 0) return (new(), new());
 
-        var files = discovery.Fingerprint.Files
+        var files = db.Fingerprint.Files
             .Where(f => f.Kind == FileKind.Languages && LanguageFileDirPath(f, dirs) != null)
             .ToList();
         if (files.Count == 0) return (new(), new());
@@ -441,9 +417,10 @@ public sealed partial class DefCatalogService
     // 本地化解析（语言身份 / 元数据 / Keyed / DefInjected 贡献）
     // ------------------------------------------------------------------
 
-    private LocalizationBuildData ParseLocalization(
-        BuildDiscoveryResult discovery, IReadOnlyList<FileFingerprint> files,
-        ConcurrentDictionary<string, XDocument> parsed, Dictionary<string, ContentPack> packById)
+    /// <summary>语言身份构建（目录级合并 + LanguageInfo 元数据）：
+    /// 仅遍历语言目录 + 每语言一次 LanguageInfo 读取，不解析 Keyed/DefInjected。
+    /// 供 ParseFiles/ParseAllLanguages 先计算 eager 语言集合，再决定加载哪些语言文档。</summary>
+    private static List<LanguageRecord> BuildLanguageRecords(BuildDiscoveryResult discovery)
     {
         // 1. 语言身份（目录级）：遍历顺序 = DirSeq 升序（复刻 AllDirectories 的 mods×folders 顺序）。
         var builders = new List<LanguageBuilder>();
@@ -495,7 +472,7 @@ public sealed partial class DefCatalogService
             if (!string.IsNullOrWhiteSpace(info)) b.FriendlyNameEnglish = info;
         }
 
-        var languages = builders
+        return builders
             .Select(b => new LanguageRecord
             {
                 FolderName = b.FolderName,
@@ -506,6 +483,63 @@ public sealed partial class DefCatalogService
             })
             .OrderBy(l => l.FolderName, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>惰性加载语言集合 = 默认语言（"English" 或首个）∪ 激活语言（Prefs），至多 2 个。
+    /// 与 BuildLocalizationIndex 的 eager 判定一致，供解析阶段决定加载哪些语言文档。</summary>
+    private static HashSet<string> ComputeEagerFolderNames(IReadOnlyList<LanguageRecord> languages, string? prefsLangFolderName)
+    {
+        var byFolder = new Dictionary<string, LanguageRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in languages)
+        {
+            byFolder[l.FolderName] = l;
+            if (l.LegacyFolderName != null && !string.Equals(l.LegacyFolderName, l.FolderName, StringComparison.OrdinalIgnoreCase))
+                byFolder.TryAdd(l.LegacyFolderName, l);
+            foreach (var dir in l.Dirs)
+            {
+                var dirName = Path.GetFileName(dir.Path);
+                if (string.Equals(dirName, l.FolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (l.LegacyFolderName != null && string.Equals(dirName, l.LegacyFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+                byFolder.TryAdd(dirName, l);
+            }
+        }
+        var defaultLanguage = languages.FirstOrDefault(l => string.Equals(l.FolderName, "English", StringComparison.OrdinalIgnoreCase))
+                              ?? languages.FirstOrDefault();
+        var eager = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (defaultLanguage != null) eager.Add(defaultLanguage.FolderName);
+        if (prefsLangFolderName != null && byFolder.TryGetValue(prefsLangFolderName, out var activeLang))
+            eager.Add(activeLang.FolderName);
+        return eager;
+    }
+
+    /// <summary>只保留 eager 语言的文档加载：语言文件按所属语言目录过滤（defs/patches 全保留）；
+    /// 惰性语言不加载文档，查询时由 EnsureLanguageLoaded → ReparseLanguage 按需重解析。</summary>
+    private static IReadOnlyList<FileFingerprint> FilterLanguageFilesToEager(
+        IReadOnlyList<FileFingerprint> files, HashSet<string> eagerFolderNames, IReadOnlyList<LanguageRecord> languages)
+    {
+        var eagerDirs = new Dictionary<(string PackId, string DirPath), LanguageDir>();
+        foreach (var lang in languages)
+        {
+            if (!eagerFolderNames.Contains(lang.FolderName)) continue;
+            foreach (var dir in lang.Dirs) eagerDirs[(dir.Pack.PackageId, dir.Path)] = dir;
+        }
+        var result = new List<FileFingerprint>(files.Count);
+        foreach (var f in files)
+        {
+            if (f.Kind != FileKind.Languages) { result.Add(f); continue; }
+            if (LanguageFileDirPath(f, eagerDirs) != null) result.Add(f);
+        }
+        return result;
+    }
+
+    private LocalizationBuildData ParseLocalization(
+        BuildDiscoveryResult discovery, IReadOnlyList<FileFingerprint> files,
+        ConcurrentDictionary<string, XDocument> parsed, Dictionary<string, ContentPack> packById,
+        IReadOnlyList<LanguageRecord>? prebuiltLanguages = null)
+    {
+        // 语言身份由 BuildLanguageRecords 构建（供 eager 判定复用）；贡献仅消费已加载文档
+        // （惰性语言的文档未加载 → 不产出贡献，查询时按需重解析）。
+        var languages = (prebuiltLanguages ?? BuildLanguageRecords(discovery)).ToList();
 
         // 3. 贡献：解析语言文件（Keyed / DefInjected）。
         var keyed = new List<KeyedContribution>();
@@ -558,16 +592,19 @@ public sealed partial class DefCatalogService
         };
     }
 
-    /// <summary>语言文件变化时重解析全部语言文件 → 完整贡献（SQLite 不再存 raw 贡献行，
-    /// 生效条目由 BuildLocalizationIndex 内存合并后经 WriteLocalization 落库）。</summary>
+    /// <summary>语言文件变化时重建本地化索引（SQLite 不再存 raw 贡献行，生效条目由
+    /// BuildLocalizationIndex 内存合并后经 WriteLocalization 落库）。只加载 eager 语言文档；
+    /// 惰性语言在查询时按需重解析。</summary>
     private LocalizationBuildData ParseAllLanguages(BuildDiscoveryResult discovery)
     {
         var langFiles = discovery.Fingerprint.Files.Where(f => f.Kind == FileKind.Languages).ToList();
+        var languages = BuildLanguageRecords(discovery);
+        var eager = ComputeEagerFolderNames(languages, ReadPrefsLanguage());
         var packById = new Dictionary<string, ContentPack>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in discovery.Packs) packById[p.PackageId] = p;
         var parsed = new ConcurrentDictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
-        LoadDocuments(langFiles, parsed);
-        return ParseLocalization(discovery, langFiles, parsed, packById);
+        LoadDocuments(FilterLanguageFilesToEager(langFiles, eager, languages), parsed);
+        return ParseLocalization(discovery, langFiles, parsed, packById, languages);
     }
 
     private static void ParseKeyedFile(
@@ -718,11 +755,8 @@ public sealed partial class DefCatalogService
                               ?? languages.FirstOrDefault();
 
         // 惰性加载：仅「默认语言 + 激活语言（Prefs）」（至多 2 个）在构建时合并入内存索引并落库，
-        // 其余语言在首次查询时按需合并（LazyLoadLanguage）——SQLite 行写入量从全语言 55 万行降到 2 语言 ~3.8 万行。
-        var eager = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (defaultLanguage != null) eager.Add(defaultLanguage.FolderName);
-        if (prefsLangFolderName != null && byFolder.TryGetValue(prefsLangFolderName, out var activeLang))
-            eager.Add(activeLang.FolderName);
+        // 其余语言在首次查询时按需重解析（EnsureLanguageLoaded）——SQLite 行写入量从全语言 55 万行降到 2 语言 ~3.8 万行。
+        var eager = ComputeEagerFolderNames(languages, prefsLangFolderName);
 
         var keyedByLang = new Dictionary<string, Dictionary<string, KeyedEntry>>(StringComparer.OrdinalIgnoreCase);
         var injByLang = new Dictionary<string, Dictionary<(string DefType, string DefName, string Field), DefInjectedEntry>>(StringComparer.OrdinalIgnoreCase);
@@ -753,9 +787,7 @@ public sealed partial class DefCatalogService
             ByFolderName = byFolder,
             KeyedByLang = keyedByLang,
             DefInjectedByLang = injByLang,
-            DefaultLanguage = defaultLanguage,
-            KeyedContributions = data.KeyedContributions ?? new List<KeyedContribution>(),
-            DefInjectedContributions = data.DefInjectedContributions ?? new List<DefInjectedContribution>()
+            DefaultLanguage = defaultLanguage
         };
     }
 

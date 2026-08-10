@@ -670,11 +670,6 @@ public sealed class LocalizationIndex
 
     /// <summary>默认语言（folderName == "English"；无则首个；无语言时 null）。</summary>
     public required LanguageRecord? DefaultLanguage { get; init; }
-
-    /// <summary>构建期原始贡献（仅内存用于合并出 KeyedByLang/DefInjectedByLang；缓存加载时为空）。</summary>
-    public List<KeyedContribution> KeyedContributions { get; init; } = new();
-
-    public List<DefInjectedContribution> DefInjectedContributions { get; init; } = new();
 }
 
 /// <summary>DefInjected 索引键比较器（三项均忽略大小写，复刻游戏 defName 忽略大小写查找）。</summary>
