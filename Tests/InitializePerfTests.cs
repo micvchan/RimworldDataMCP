@@ -12,10 +12,11 @@ namespace RimworldDataServer.Tests;
 /// 必须设置环境变量 RIMWORLD_PERF_TESTS=1 才会真正执行（防止普通 dotnet test 变慢）；
 /// 归入 Category=Perf，可用 --filter 单独运行。游戏目录缺失时打印跳过。
 ///
-/// 运行（两步：先静默构建，再 --no-build 跑测试，避免 csc 命令行与拷贝日志刷屏）：
+/// 运行（两步：先静默构建，再 --no-build 跑测试，避免 csc 命令行与拷贝日志刷屏；
+/// 构建失败（$LASTEXITCODE≠0）时跳过测试，不执行 --no-build 的旧产物）：
 ///   $env:RIMWORLD_PERF_TESTS = "1"
 ///   dotnet build Tests/Tests.csproj -c Release --nologo -v q
-///   dotnet test  Tests/Tests.csproj -c Release --no-build --nologo -v n --filter "Category=Perf"
+///   if ($LASTEXITCODE -eq 0) { dotnet test Tests/Tests.csproj -c Release --no-build --nologo -v n --filter "Category=Perf" }
 /// 游戏目录/创意工坊目录由 RimworldLocator 自动探测（Steam 注册表 → libraryfolders.vdf 各库 →
 /// 默认候选路径），并验证自动探测是否生效（DetectionSource 应为自动探测来源，而非显式指定）。
 ///
