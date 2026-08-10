@@ -1318,7 +1318,11 @@ def run_real_smoke(exe: Path, cache_dir_arg: str | None, keep_cache: bool, test_
         total_ms = (t_sess2_end - t_run) * 1000
         print("\n===== 总耗时（真实环境冒烟）=====")
         print(f"  会话一（初始化与查询）: {sess1_ms / 1000:6.1f}s（{sess1_ms:6.0f}ms）")
-        print(f"  会话二（重启后懒加载）: {sess2_ms / 1000:6.1f}s（{sess2_ms:6.0f}ms）")
+        if test_inactive:
+            print("  会话二（重启后懒加载）: 已跳过（--test-inactive 下为满足 60s 总耗时约束，"
+                  "懒加载 cache-hit 由默认模式与会话一 data2 cache-hit 覆盖）")
+        else:
+            print(f"  会话二（重启后懒加载）: {sess2_ms / 1000:6.1f}s（{sess2_ms:6.0f}ms）")
         print(f"  合计:                  {total_ms / 1000:6.1f}s（{total_ms:6.0f}ms）")
         print_perf(perf)
         print("\n真实环境冒烟测试全部通过 ✓")
