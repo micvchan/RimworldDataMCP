@@ -136,41 +136,45 @@ public sealed partial class DefCatalogService
         List<PendingFile> files, HashSet<string> seenKeys)
     {
         if (!Directory.Exists(folderPath)) return;
-        // 一次遍历整个加载目录（旧实现对 Defs/Patches/Languages 各枚举一次目录树），
-        // 按相对路径首段分类；文件 stat 用同一 FileInfo 实例取 Length + LastWriteTimeUtc（各 1 次 syscall）。
-        foreach (var absPath in Directory.EnumerateFiles(folderPath, "*.xml", SearchOption.AllDirectories))
+        // 只递归加载目录顶层的三个内容子目录（Defs/Patches/Languages，精确大小写匹配，与旧实现
+        // 按 rel 首段分类一致），不遍历整个加载目录：
+        //   - 不下钻 Textures/Sounds 等非内容目录（旧实现全树 EnumerateFiles("*.xml") 仍会进入）；
+        //   - 含版本目录（1.6/）的 mod 不再由 root 遍历重复下钻 1.6/Common 子树——同一物理
+        //     Defs/Patches/Languages 树只被枚举一次，key 去重语义不变（root 级散文件本就因
+        //     无内容目录前缀被旧实现跳过）。
+        foreach (var contentDir in Directory.EnumerateDirectories(folderPath))
         {
-            // 跳过以 "._" 或 "." 开头的文件（如 ".DS_Store"），与游戏 XmlAssetsInModFolder 一致。
-            var fileName = Path.GetFileName(absPath);
-            if (fileName.StartsWith("._", StringComparison.Ordinal) || fileName.StartsWith(".", StringComparison.Ordinal))
-                continue;
-
-            // 同名相对路径（相对加载目录根）高优先级目录优先：保留第一个出现的；统一用 "/" 分隔（规范约定）。
-            var rel = Path.GetRelativePath(folderPath, absPath).Replace('\\', '/');
-            var slash = rel.IndexOf('/');
-            if (slash <= 0) continue; // 加载目录根下的 xml 不属于任何内容类（与旧实现只枚举三个子目录一致）
-            var kind = rel[..slash] switch
+            var kind = Path.GetFileName(contentDir) switch
             {
                 "Defs" => FileKind.Defs,
                 "Patches" => FileKind.Patches,
                 "Languages" => FileKind.Languages,
                 _ => (FileKind?)null
             };
-            if (kind == null) continue; // 跳过 About/ 等其他目录
+            if (kind == null) continue;
 
-            var key = rel;
-            if (!seenKeys.Add(pack.PackageId + "|" + key)) continue;
-
-            var fi = new FileInfo(absPath);
-            files.Add(new PendingFile
+            foreach (var absPath in Directory.EnumerateFiles(contentDir, "*.xml", SearchOption.AllDirectories))
             {
-                Pack = pack,
-                Path = absPath,
-                Key = key,
-                Kind = kind.Value,
-                Length = fi.Length,
-                MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks
-            });
+                // 跳过以 "._" 或 "." 开头的文件（如 ".DS_Store"），与游戏 XmlAssetsInModFolder 一致。
+                var fileName = Path.GetFileName(absPath);
+                if (fileName.StartsWith("._", StringComparison.Ordinal) || fileName.StartsWith(".", StringComparison.Ordinal))
+                    continue;
+
+                // 同名相对路径（相对加载目录根）高优先级目录优先：保留第一个出现的；统一用 "/" 分隔（规范约定）。
+                var key = Path.GetRelativePath(folderPath, absPath).Replace('\\', '/');
+                if (!seenKeys.Add(pack.PackageId + "|" + key)) continue;
+
+                var fi = new FileInfo(absPath);
+                files.Add(new PendingFile
+                {
+                    Pack = pack,
+                    Path = absPath,
+                    Key = key,
+                    Kind = kind.Value,
+                    Length = fi.Length,
+                    MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks
+                });
+            }
         }
     }
 
