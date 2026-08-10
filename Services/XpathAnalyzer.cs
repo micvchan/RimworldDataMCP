@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -59,6 +60,78 @@ public sealed record XpathMatchResult
 }
 
 /// <summary>
+/// xpath 求值插桩统计：快速路径 / 引擎路径的条数与耗时、引擎路径回退原因分类、无效 xpath 数。
+/// 线程安全（Interlocked / ConcurrentDictionary 累加），可随 recompute 并发累加后统一输出，
+/// 用于定位 xpath 求值耗时去向（哪些形态值得扩展快速路径）。
+/// </summary>
+public sealed class XpathQueryStats
+{
+    private long _fastCount, _fastTicks, _engineCount, _engineTicks, _engineMatchedNodes, _invalidCount;
+    private readonly ConcurrentDictionary<string, long> _fallbackReasons = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ConcurrentQueue<string>> _reasonSamples = new(StringComparer.Ordinal);
+    private const int MaxSamplesPerReason = 2;
+
+    public long FastCount => Interlocked.Read(ref _fastCount);
+
+    public long FastMs => Interlocked.Read(ref _fastTicks) / TimeSpan.TicksPerMillisecond;
+
+    public long EngineCount => Interlocked.Read(ref _engineCount);
+
+    public long EngineMs => Interlocked.Read(ref _engineTicks) / TimeSpan.TicksPerMillisecond;
+
+    public long EngineMatchedNodes => Interlocked.Read(ref _engineMatchedNodes);
+
+    public long InvalidCount => Interlocked.Read(ref _invalidCount);
+
+    /// <summary>引擎回退原因 → 条数（按条数降序；诊断读取，无需锁）。</summary>
+    public IReadOnlyList<(string Reason, long Count)> FallbackReasons
+        => _fallbackReasons
+            .OrderByDescending(kv => kv.Value)
+            .Select(kv => (kv.Key, kv.Value))
+            .ToList();
+
+    public void RecordFast(TimeSpan elapsed)
+    {
+        Interlocked.Increment(ref _fastCount);
+        Interlocked.Add(ref _fastTicks, elapsed.Ticks);
+    }
+
+    public void RecordEngine(TimeSpan elapsed, int matchedNodes)
+    {
+        Interlocked.Increment(ref _engineCount);
+        Interlocked.Add(ref _engineTicks, elapsed.Ticks);
+        Interlocked.Add(ref _engineMatchedNodes, matchedNodes);
+    }
+
+    public void RecordInvalid() => Interlocked.Increment(ref _invalidCount);
+
+    public void RecordFallback(string reason, string xpath)
+    {
+        _fallbackReasons.AddOrUpdate(reason, 1, (_, v) => v + 1);
+        var samples = _reasonSamples.GetOrAdd(reason, _ => new ConcurrentQueue<string>());
+        if (samples.Count < MaxSamplesPerReason)
+            samples.Enqueue(xpath.Length > 120 ? xpath[..120] : xpath);
+    }
+
+    /// <summary>单行摘要（供 [perf]/诊断日志输出）。</summary>
+    public string Describe()
+    {
+        var sb = new StringBuilder();
+        sb.Append($"[xpath] fast={FastCount} {FastMs}ms engine={EngineCount} {EngineMs}ms");
+        if (EngineCount > 0)
+            sb.Append($"（{EngineMs / (double)Math.Max(1, EngineCount):F1}ms/条，命中节点 {EngineMatchedNodes}）");
+        sb.Append($" invalid={InvalidCount} 回退原因:");
+        foreach (var (reason, count) in FallbackReasons.Take(8))
+        {
+            sb.Append($" {reason}={count}");
+            if (_reasonSamples.TryGetValue(reason, out var q) && q.TryPeek(out var s))
+                sb.Append($"({s})");
+        }
+        return sb.ToString();
+    }
+}
+
+/// <summary>
 /// XPath 分析器（游戏同款求值）：把全部 Def/模板原始节点合并成统一 &lt;Defs&gt; 文档
 /// （复刻 Verse.LoadedModManager.CombineIntoUnifiedXML），按 SelectNodes 语义求值
 /// （复刻 Verse.PatchOperation.ApplyWorker），支持命中单个或多个 Def。
@@ -81,12 +154,29 @@ public sealed class XpathAnalyzer
         @"^/?Defs/(?<type>[^/\[\]]+)\[\s*@Name\s*=\s*[""'](?<value>[^""']+)[""']\s*\]",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    /// <summary>or 连接符（词边界匹配，兼容无空格 "A"or defName="B" 与多行 or\n 谓词；
+    /// 词边界避免误拆字符串值内的 "or" 子串，如 "orange"/"floor" 不匹配）。</summary>
+    private static readonly Regex OrSeparatorRegex = new(
+        @"\bor\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>类型根锚定：^/?Defs/&lt;Type&gt;（无谓词或恒真谓词 [.]/[true()]），后可接子路径。</summary>
+    private static readonly Regex TypeRootRegex = new(
+        @"^/?Defs/(?<type>[^/\[\]]+)(?:\s*\[\s*(?<pred>.*?)\s*\]\s*)?(?<rest>.*)$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private readonly XmlDocument _document = new();
     private readonly Dictionary<XmlNode, (string? DefName, string? Name, string Type)> _nodeInfo =
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, HashSet<string>> _defNamesByType = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>类型 → 全部顶层节点（含 Name-only 模板；类型根快速路径用）。
+    /// 区分大小写：XPath 元素名大小写敏感（与 _attrDefNameNodes 一致，[Defs/thingdef] 不命中 ThingDef）。</summary>
+    private readonly Dictionary<string, List<XmlElement>> _nodesByType = new();
     private readonly ConcurrentDictionary<string, XPathExpression> _compiled = new();
     private readonly ConcurrentDictionary<string, XpathMatchResult> _matchCache = new(StringComparer.Ordinal);
+
+    /// <summary>xpath 求值插桩统计（实际求值才计数；命中 Match 缓存的不计）。</summary>
+    public XpathQueryStats Stats { get; } = new();
 
     /// <summary>快速路径表：(精确类型, 精确 defName) → 文档节点。defName 为属性形式（1.5 及以前，匹配 [@defName=X]）。</summary>
     private readonly Dictionary<(string Type, string DefName), List<XmlElement>> _attrDefNameNodes = new();
@@ -166,6 +256,14 @@ public sealed class XpathAnalyzer
     {
         _nodeInfo[el] = (node.DefName, node.Name, node.Type);
 
+        // 类型根快速路径表：类型 → 全部节点（含 Name-only 模板与兼作 Def 的节点）。
+        if (!_nodesByType.TryGetValue(node.Type, out var typeList))
+        {
+            typeList = new List<XmlElement>();
+            _nodesByType[node.Type] = typeList;
+        }
+        typeList.Add(el);
+
         // 模板名快速路径表（[@Name=X]）：Name-only 模板（DefName 为 null）与兼作 Def 的节点都纳入，
         // 故须在 defName==null 提前返回之前注册。
         if (node.Name != null && el.Attributes.GetNamedItem("Name") != null)
@@ -223,10 +321,26 @@ public sealed class XpathAnalyzer
     {
         var hasPredicate = DefNamePredicateRegex.IsMatch(xpath);
 
+        // 占位符 xpath（{DEF}/tools/...，游戏应用时替换为具体 Def 路径）在统一文档上恒无效：
+        // 根不是合法节点名，编译必失败；直接判无效，免编译/求值（真实补丁常见，数量可观）。
+        if (xpath.TrimStart('/').StartsWith("{"))
+        {
+            Stats.RecordFallback("占位符{}", xpath);
+            return NewInvalid(hasPredicate);
+        }
+
         // 快速路径：Defs/<Type>[defName="X"]（含谓词后子路径）→ 哈希定位，免全文档 XPath 扫描。
         // 覆盖真实补丁 ~85%+ 的 xpath；其余回退 XPath 引擎（TryFast* 返回 null 时）。
-        var fast = TryFastDefNamePath(xpath, hasPredicate) ?? TryFastNamePath(xpath, hasPredicate);
-        if (fast != null) return fast;
+        var start = Stopwatch.GetTimestamp();
+        var fast = TryFastDefNamePath(xpath, hasPredicate)
+                   ?? TryFastNamePath(xpath, hasPredicate)
+                   ?? TryFastTypeRootPath(xpath, hasPredicate);
+        if (fast != null)
+        {
+            Stats.RecordFast(Stopwatch.GetElapsedTime(start));
+            return fast;
+        }
+        Stats.RecordFallback(ClassifyFallback(xpath), xpath);
 
         var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var matchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance);
@@ -240,6 +354,7 @@ public sealed class XpathAnalyzer
         }
         catch (XPathException)
         {
+            Stats.RecordInvalid();
             return NewInvalid(hasPredicate);
         }
 
@@ -247,7 +362,11 @@ public sealed class XpathAnalyzer
         try
         {
             var navigator = _document.CreateNavigator();
-            if (navigator == null) return NewInvalid(hasPredicate);
+            if (navigator == null)
+            {
+                Stats.RecordInvalid();
+                return NewInvalid(hasPredicate);
+            }
             var iterator = navigator.Select(expr);
             while (iterator.MoveNext())
             {
@@ -266,9 +385,11 @@ public sealed class XpathAnalyzer
         }
         catch (XPathException)
         {
+            Stats.RecordInvalid();
             return NewInvalid(hasPredicate);
         }
 
+        Stats.RecordEngine(Stopwatch.GetElapsedTime(start), count);
         return new XpathMatchResult
         {
             IsValid = true,
@@ -279,6 +400,35 @@ public sealed class XpathAnalyzer
             Types = types,
             HasDefNamePredicate = hasPredicate
         };
+    }
+
+    /// <summary>引擎回退原因分类：与 TryFastDefNamePath 的判定顺序一致，取首个命中原因
+    /// （到引擎即两者都失败，据此定位哪些 xpath 形态最值得扩展快速路径）。</summary>
+    private static string ClassifyFallback(string xpath)
+    {
+        var m = FastPredPathRegex.Match(xpath);
+        if (!m.Success)
+        {
+            var trimmed = xpath.TrimStart('/');
+            if (trimmed.StartsWith("Defs/", StringComparison.OrdinalIgnoreCase))
+                return xpath.Contains("//", StringComparison.Ordinal) ? "Defs下//路径" : "Defs下非[Type[谓词]]形态";
+            return "非Defs根路径";
+        }
+        var type = m.Groups["type"].Value;
+        if (type.Length == 0 || type == "*") return "通配类型*";
+        var pred = m.Groups["pred"].Value;
+        if (!DefNamePredicateRegex.IsMatch(pred)) return "谓词无defName赋值";
+        if (OrSeparatorRegex.IsMatch(pred)) return "or谓词";
+        if (pred.IndexOf(" not ", StringComparison.OrdinalIgnoreCase) >= 0) return "not谓词";
+        if (DefNamePredicateRegex.Matches(pred).Count > 1) return "多defName赋值";
+        if (pred.Contains("position(", StringComparison.OrdinalIgnoreCase)) return "position()";
+        if (pred.Contains("last()", StringComparison.OrdinalIgnoreCase)) return "last()";
+        if (pred.Contains("preceding", StringComparison.OrdinalIgnoreCase)) return "preceding轴";
+        if (pred.Contains("following", StringComparison.OrdinalIgnoreCase)) return "following轴";
+        if (pred.Contains("//", StringComparison.Ordinal)) return "绝对//路径";
+        var rest = xpath[m.Length..].TrimStart();
+        if (rest.Length > 0 && (rest[0] != '/' || rest.Length == 1 || rest[1] == '/')) return "子路径//或异常";
+        return "其他";
     }
 
     private static XpathMatchResult NewInvalid(bool hasPredicate)
@@ -325,12 +475,9 @@ public sealed class XpathAnalyzer
         // 谓词必须含 defName 赋值（否则如 [@Name=..] 交 Name 快速路径或引擎）。
         var dm = DefNamePredicateRegex.Match(pred);
         if (!dm.Success) return null;
-        // 多 defName / or / not 谓词（如 [defName="A" or defName="B"]）无法用单标识符定位 → 回退引擎。
-        if (pred.IndexOf(" or ", StringComparison.OrdinalIgnoreCase) >= 0
-            || pred.IndexOf(" not ", StringComparison.OrdinalIgnoreCase) >= 0
-            || DefNamePredicateRegex.Matches(pred).Count > 1)
+        // not 谓词（取反语义复杂，无法用标识符定位）→ 回退引擎。
+        if (pred.IndexOf(" not ", StringComparison.OrdinalIgnoreCase) >= 0)
             return null;
-        var value = dm.Groups["value"].Value;
         // 病态谓词（位置/兄弟轴/绝对路径在 self::* 上下文语义不同）→ 回退引擎。
         if (pred.Contains("position(", StringComparison.OrdinalIgnoreCase)
             || pred.Contains("last()", StringComparison.OrdinalIgnoreCase)
@@ -339,17 +486,51 @@ public sealed class XpathAnalyzer
             || pred.Contains("//", StringComparison.Ordinal))
             return null;
 
-        var isAttrForm = dm.Index > 0 && pred[dm.Index - 1] == '@';
-        var nodes = (isAttrForm ? _attrDefNameNodes : _elemDefNameNodes).TryGetValue((type, value), out var l) ? l : null;
+        // 定位候选节点：单 defName 赋值（可带 and 额外条件，如 [defName="A" and x>1]）按单标识符查表；
+        // or 连接的多个「纯 defName 赋值」段（如 [defName="A" or defName="B"]，各段无其他条件）
+        // 按标识符并集定位，语义等价（或条件仅在候选节点上成立；非纯赋值段回退引擎）。
+        var matches = DefNamePredicateRegex.Matches(pred);
+        var nodes = new List<XmlElement>();
+        if (matches.Count == 1 && !OrSeparatorRegex.IsMatch(pred))
+        {
+            var value = matches[0].Groups["value"].Value;
+            var isAttrForm = matches[0].Index > 0 && pred[matches[0].Index - 1] == '@';
+            if ((isAttrForm ? _attrDefNameNodes : _elemDefNameNodes).TryGetValue((type, value), out var l))
+                nodes.AddRange(l);
+        }
+        else
+        {
+            // or 连接的多个「纯 defName 赋值」段（如 [defName="A" or defName="B"]，可跨行）按标识符
+            // 并集定位，语义等价（或条件仅在候选节点上成立）；非纯赋值段（and/其他条件）回退引擎。
+            var parts = OrSeparatorRegex.Split(pred);
+            if (parts.Length < 2) return null; // and 连接多 defName（[defName="A" and defName="B"]）→ 引擎
+            foreach (var part in parts)
+            {
+                var seg = part.Trim();
+                if (seg.Length == 0) return null;
+                var sm = DefNamePredicateRegex.Match(seg);
+                // 整段必须是纯 defName 赋值（含 @ 前缀/空白/引号变体），无 or/and 等其余条件。
+                if (!sm.Success || sm.Index != 0 || sm.Length != seg.Length
+                    || DefNamePredicateRegex.Matches(seg).Count != 1)
+                    return null;
+                var isAttr = sm.Index > 0 && seg[sm.Index - 1] == '@';
+                var table = isAttr ? _attrDefNameNodes : _elemDefNameNodes;
+                if (table.TryGetValue((type, sm.Groups["value"].Value), out var l)) nodes.AddRange(l);
+            }
+            // 或值重复（[defName="A" or defName="A"]）→ 按引用去重，避免同一节点重复计数
+            // （XmlElement 未重写 Equals，默认即引用相等）。
+            if (nodes.Count > 1) nodes = nodes.Distinct().ToList();
+        }
         // 标识符在文档中不存在（常见于依赖缺失的补丁）→ 合法零命中，直接返回。
-        if (nodes == null || nodes.Count == 0)
+        if (nodes.Count == 0)
             return NewEmptyMatch(hasPredicate);
 
-        var rest = xpath[m.Length..];
+        var rest = xpath[m.Length..].TrimStart();
         string? suffix = null;
         if (rest.Length > 0)
         {
             // 仅支持 "..."（子路径）；"//..." 是绝对路径语义（相对节点求值会不一致）→ 回退引擎。
+            // 谓词后允许空白（补丁多行格式 "…"]\n/root/…"）。
             if (rest[0] != '/' || rest.Length == 1 || rest[1] == '/') return null;
             suffix = rest[1..];
         }
@@ -428,6 +609,66 @@ public sealed class XpathAnalyzer
         => TryFastPath(xpath, hasPredicate, FastNamePathRegex,
             (type, value, _) => _nameNodes.TryGetValue((type, value), out var l) ? l : null);
 
+    /// <summary>
+    /// 类型根快速路径：Defs/&lt;Type&gt;（无谓词）或 Defs/&lt;Type&gt;[.]/[true()]（恒真谓词），
+    /// 谓词后可选子路径。恒真谓词/无谓词 = 该类型全部节点 → 类型级命中，免全文档扫描；
+    /// 子路径在类型节点上逐一求值（等价引擎对 Defs/&lt;Type&gt; 根定位后取子路径）。
+    /// 谓词非恒真、通配类型、// 子路径 → 回退引擎。
+    /// </summary>
+    private XpathMatchResult? TryFastTypeRootPath(string xpath, bool hasPredicate)
+    {
+        var m = TypeRootRegex.Match(xpath);
+        if (!m.Success) return null;
+        var type = m.Groups["type"].Value;
+        if (type.Length == 0 || type == "*") return null;
+
+        var pred = m.Groups["pred"].Value.Trim();
+        // 仅恒真谓词（[.]/[true()]）或缺失谓词可走类型级；其余（含 defName/条件谓词）交 DefName 快速路径或引擎。
+        if (pred.Length > 0 && !string.Equals(pred, ".", StringComparison.Ordinal)
+            && !string.Equals(pred, "true()", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var rest = m.Groups["rest"].Value.TrimStart();
+        // 子路径类型根（Defs/<Type>/<sub>）逐节点求值对大型类型反而比引擎慢（数千次独立导航），
+        // 且 [.]/无谓词等价于引擎的 Defs/<Type> 根定位 → 统一回退引擎。
+        if (rest.Length > 0) return null;
+
+        if (!_nodesByType.TryGetValue(type, out var nodes) || nodes.Count == 0)
+            return NewEmptyMatch(hasPredicate);
+
+        var defNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedDefs = new HashSet<DefTypeNameKey>(DefTypeNameKeyComparer.Instance);
+        var templateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = 0;
+        foreach (var node in nodes)
+        {
+            // 无子路径：节点即顶层 Def/模板（恒真谓词全部命中）。
+            count++;
+            if (_nodeInfo.TryGetValue(node, out var info))
+            {
+                if (info.DefName != null)
+                {
+                    defNames.Add(info.DefName);
+                    matchedDefs.Add(new DefTypeNameKey(info.Type, info.DefName));
+                }
+                if (info.Name != null) templateNames.Add(info.Name);
+                types.Add(info.Type);
+            }
+        }
+
+        return new XpathMatchResult
+        {
+            IsValid = true,
+            MatchedNodeCount = count,
+            DefNames = defNames,
+            MatchedDefs = matchedDefs,
+            TemplateNames = templateNames,
+            Types = types,
+            HasDefNamePredicate = hasPredicate
+        };
+    }
+
     private XpathMatchResult? TryFastPath(
         string xpath, bool hasPredicate, Regex anchor,
         Func<string, string, bool, List<XmlElement>?> lookup)
@@ -443,11 +684,12 @@ public sealed class XpathAnalyzer
         if (nodes == null || nodes.Count == 0)
             return NewEmptyMatch(hasPredicate);
 
-        var rest = xpath[m.Length..];
+        var rest = xpath[m.Length..].TrimStart();
         string? suffix = null;
         if (rest.Length > 0)
         {
             // 仅支持 "..."（子路径）；"//..." 是绝对路径语义（相对节点求值会不一致）→ 回退引擎。
+            // 谓词后允许空白（补丁多行格式 "…"]\n/root/…"）。
             if (rest[0] != '/' || rest.Length == 1 || rest[1] == '/') return null;
             suffix = rest[1..];
         }

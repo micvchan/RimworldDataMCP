@@ -429,6 +429,13 @@ public sealed record PatchQueryResult
     public required int Total { get; init; }
     public required int DefNameLevelCount { get; init; }
     public required int TypeLevelCount { get; init; }
+
+    /// <summary>库中含 C# 占位符 xpath（如 {DEF}/tools/…，游戏运行时由代码替换）的补丁总数。
+    /// 这类补丁静态无法解析其作用 Def，不计入 Patches；&gt;0 时工具应提示用户。</summary>
+    public int CodeResolvedPatchCount { get; init; }
+
+    /// <summary>占位符补丁样例（前若干条，供提示展示）。</summary>
+    public List<PatchRecord>? CodeResolvedSamples { get; init; }
 }
 
 /// <summary>search_defs 的 xpath 模式结果（游戏式 SelectNodes 命中 Def）。</summary>

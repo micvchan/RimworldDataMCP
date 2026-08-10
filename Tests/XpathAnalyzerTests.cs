@@ -65,6 +65,42 @@ public class XpathAnalyzerTests
     }
 
     [Fact]
+    public void Match_MultiDef_OrPredicate_Multiline()
+    {
+        // 多行 or 谓词（补丁常见格式：or 前后带换行/缩进）→ 快速路径按标识符并集定位，语义与引擎一致。
+        var analyzer = Analyzer(Def("A"), Def("B"), Def("C"));
+        var r = analyzer.Match(
+            """
+            Defs/ThingDef[
+                defName="A" or
+                defName="B"
+            ]
+            """);
+
+        Assert.True(r.IsValid);
+        Assert.Equal(2, r.MatchedNodeCount);
+        Assert.Contains("A", r.DefNames);
+        Assert.Contains("B", r.DefNames);
+        Assert.DoesNotContain("C", r.DefNames);
+    }
+
+    [Fact]
+    public void Match_OrPredicate_WithNonDefNameCondition_FallsBackToEngine()
+    {
+        // or 后接非纯 defName 赋值（条件可能命中非 defName 值节点）→ 语义等价必须回退引擎，
+        // 快速路径不得只按 defName 标识符定位。
+        var analyzer = Analyzer(
+            Def("A", "<statBases><MoveSpeed>9</MoveSpeed></statBases>"),
+            Def("B", "<statBases><MoveSpeed>1</MoveSpeed></statBases>"));
+        var r = analyzer.Match("""Defs/ThingDef[defName="A" or statBases/MoveSpeed > 5]""");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Single(r.DefNames);
+        Assert.Contains("A", r.DefNames);
+    }
+
+    [Fact]
     public void Match_ConditionPredicate_Subset()
     {
         var analyzer = Analyzer(
@@ -154,6 +190,64 @@ public class XpathAnalyzerTests
         Assert.Single(r.Types);
         Assert.Contains("ThingDef", r.Types);
         Assert.False(r.HasDefNamePredicate);
+    }
+
+    [Theory]
+    [InlineData("Defs/ThingDef[.]")]
+    [InlineData("Defs/ThingDef[true()]")]
+    public void Match_TypeRoot_TautologyPredicate(string xpath)
+    {
+        // 恒真谓词（[.]/[true()]）语义 = 该类型全部节点（类型级），类型根快速路径与引擎一致。
+        var analyzer = Analyzer(Def("Knife"), Def("Sword"), Def("Bread"));
+        var r = analyzer.Match(xpath);
+
+        Assert.True(r.IsValid);
+        Assert.Equal(3, r.MatchedNodeCount);
+        Assert.Equal(3, r.DefNames.Count);
+        Assert.Contains("ThingDef", r.Types);
+        Assert.False(r.HasDefNamePredicate);
+    }
+
+    [Fact]
+    public void Match_TypeRoot_WithSubPath_ResolvesToOwningDef()
+    {
+        // 无谓词类型根 + 子路径：Defs/ThingDef/statBases 命中各 Def 的 statBases 子节点并解析回所属 Def。
+        var analyzer = Analyzer(
+            Def("Knife", "<statBases><MoveSpeed>1</MoveSpeed></statBases>"),
+            Def("Bread"));
+        var r = analyzer.Match("Defs/ThingDef/statBases");
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Single(r.DefNames);
+        Assert.Contains("Knife", r.DefNames);
+    }
+
+    [Fact]
+    public void Match_PlaceholderXPath_Invalid()
+    {
+        // 游戏应用时替换的占位符 xpath（{DEF}/tools/...）在统一文档上恒无效 → 免编译判无效。
+        var analyzer = Analyzer(Def("A"));
+        var r = analyzer.Match("{DEF}/tools/li[label=\"head\"]/capacities/li[text()=\"Blunt\"]");
+
+        Assert.False(r.IsValid);
+        Assert.Equal(0, r.MatchedNodeCount);
+    }
+
+    [Fact]
+    public void Match_DefNamePredicate_MultilineSubPath()
+    {
+        // 谓词后跨行子路径（"…"]\n/statBases）→ 谓词后空白 TrimStart 后走快速路径。
+        var analyzer = Analyzer(Def("Knife", "<statBases><MoveSpeed>1</MoveSpeed></statBases>"));
+        var r = analyzer.Match(
+            """
+            Defs/ThingDef[defName="Knife"]
+            /statBases
+            """);
+
+        Assert.True(r.IsValid);
+        Assert.Equal(1, r.MatchedNodeCount);
+        Assert.Contains("Knife", r.DefNames);
     }
 
     [Fact]

@@ -365,6 +365,7 @@ public sealed partial class DefCatalogService
             }
             recomputeSw.Stop();
             Perf($"recompute done {recomputeSw.ElapsedMilliseconds}ms uniqueXpaths={analyzer?.MatchCount ?? 0} patches={patches.Length}");
+            if (analyzer != null) Perf(analyzer.Stats.Describe());
         }
 
         // 1. 继承注册：def 与模板统一按 (pack loadOrder, file, seq) 排序；同节点（def+模板）共享 seq，def 在前。

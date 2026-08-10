@@ -91,6 +91,24 @@ public sealed partial class DefCatalogService
             hints: DefNotFoundHints(defName, includeInactive));
     }
 
+    /// <summary>xpath 是否含 C# 占位符（{DEF}/{root}/{0} 等，游戏运行时由代码替换后再求值）；
+    /// 静态无法解析其作用 Def，工具须提示用户不可搜索到这类补丁。</summary>
+    public static bool HasCodeResolvedXpath(string xpath) => xpath.IndexOf('{') >= 0;
+
+    /// <summary>全库含 C# 占位符 xpath 的补丁（含数量与样例，供 get_def_patches 提示）。</summary>
+    public static (int Count, List<PatchRecord> Samples) CollectCodeResolvedPatches(IEnumerable<PatchRecord> patches, int maxSamples = 2)
+    {
+        var samples = new List<PatchRecord>();
+        int count = 0;
+        foreach (var p in patches)
+        {
+            if (!p.XPaths.Any(HasCodeResolvedXpath)) continue;
+            count++;
+            if (samples.Count < maxSamples) samples.Add(p);
+        }
+        return (count, samples);
+    }
+
     /// <summary>
     /// 按 defName 返回实际影响该 Def 的补丁：defName 级（xpath 命中该 Def）在前，
     /// type 级（xpath 命中其祖先模板/类型且实际作用到该 Def）在后。
@@ -118,6 +136,8 @@ public sealed partial class DefCatalogService
                 typeLevel = FilterActuallyAffectingPatches(def, candidates, GetOrCreateAnalyzer(db));
         }
 
+        var (codeResolvedCount, codeResolvedSamples) = CollectCodeResolvedPatches(db.Patches);
+
         var total = defNameLevel.Count + typeLevel.Length;
         var clampedLimit = Math.Clamp(limit, 0, 50);
         var clampedOffset = Math.Max(0, offset);
@@ -129,7 +149,9 @@ public sealed partial class DefCatalogService
                 : all.Skip(clampedOffset).Take(clampedLimit).ToList(),
             Total = total,
             DefNameLevelCount = defNameLevel.Count,
-            TypeLevelCount = typeLevel.Length
+            TypeLevelCount = typeLevel.Length,
+            CodeResolvedPatchCount = codeResolvedCount,
+            CodeResolvedSamples = codeResolvedSamples
         };
     }
 

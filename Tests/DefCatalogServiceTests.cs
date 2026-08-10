@@ -453,6 +453,49 @@ public class DefCatalogServiceTests : IDisposable
     }
 
     [Fact]
+    public void Patches_CodeResolvedXpath_ReportedButNotMatched()
+    {
+        // {DEF} 等占位符 xpath 由游戏运行时传给 C# 代码解析，静态无法判定作用 Def：
+        // 不产生补丁关联（不出现在 patches 结果），但必须统计数量并给样例供 get_def_patches 提示。
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """<Defs><ThingDef><defName>Weapon_Knife</defName><label>knife</label></ThingDef></Defs>""");
+        var modP = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        WriteXml(_temp, modP, "Patches/CS.xml",
+            """
+            <Patch>
+              <Operation Class="PatchOperationAdd">
+                <xPath>{DEF}/statBases</xPath>
+                <value><li><MoveSpeed>9</MoveSpeed></li></value>
+              </Operation>
+              <Operation Class="PatchOperationAdd">
+                <xPath>Defs/ThingDef[defName="Weapon_Knife"]/label</xPath>
+                <value>knife!</value>
+              </Operation>
+            </Patch>
+            """);
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Patch");
+
+        // 占位符补丁不计入命中；正常补丁照常命中。
+        var res = service.GetPatchesForDef("weapon_knife", limit: 5);
+        Assert.Single(res.Patches);
+        Assert.Equal(1, res.Total);
+        Assert.Equal(1, res.DefNameLevelCount);
+
+        // 占位符补丁被统计并给出样例。
+        Assert.Equal(1, res.CodeResolvedPatchCount);
+        var sample = Assert.Single(res.CodeResolvedSamples!);
+        Assert.Equal("Author.Patch", sample.Pack.PackageId);
+        Assert.Contains(sample.XPaths, x => DefCatalogService.HasCodeResolvedXpath(x));
+
+        // 判定辅助：仅含 {…} 占位符的 xpath 为 true。
+        Assert.True(DefCatalogService.HasCodeResolvedXpath("{DEF}/tools/li[label=\"head\"]"));
+        Assert.True(DefCatalogService.HasCodeResolvedXpath("Defs/ThingDef[defName=\"X\"]/comps/li[Class=\"Comp_{DEF}\"]"));
+        Assert.False(DefCatalogService.HasCodeResolvedXpath("Defs/ThingDef[defName=\"X\"]/statBases"));
+    }
+
+    [Fact]
     public void Patches_ConditionPredicate_SubsetIsDefNameLevel()
     {
         var (service, _, gameDir) = CreateService();

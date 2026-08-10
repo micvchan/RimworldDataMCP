@@ -45,7 +45,20 @@ public static class GetDefPatchesTool
                     mod = $"{p.Pack.PackageId} ({p.Pack.Kind})",
                     filePath = p.FilePath,
                     xml = p.RawXml
-                })
+                }),
+                // xPath 传递 C# 代码的补丁（含 {…} 占位符，如 {DEF}/tools/...，游戏运行时由代码替换）：
+                // 静态无法解析其作用 Def，不会出现在上方 patches 中，仅提示存在。
+                cSharpResolvedPatchCount = result.CodeResolvedPatchCount,
+                cSharpResolvedPatches = result.CodeResolvedSamples?.Select(p => new
+                {
+                    operation = p.Operation,
+                    xpaths = p.XPaths,
+                    mod = $"{p.Pack.PackageId} ({p.Pack.Kind})",
+                    filePath = p.FilePath
+                }),
+                note = result.CodeResolvedPatchCount > 0
+                    ? $"库中存在 {result.CodeResolvedPatchCount} 个 xPath 传递 C# 代码的补丁（含 {{…}} 占位符，由游戏运行时解析），工具无法搜索到它们对 Def 的影响，故未计入上方 patches。如需排查可查看 cSharpResolvedPatches 样例或直接检索对应 mod 的补丁文件。"
+                    : null
             };
         });
     }
