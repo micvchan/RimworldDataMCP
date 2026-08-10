@@ -25,6 +25,15 @@ cd RimworldDataServer
 dotnet build RimworldDataServer.slnx -c Release
 ```
 
+**单文件发布**（可选）：打包为单个可执行文件，便于分发：
+
+```bash
+dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out/publish/win-x64
+```
+
+- `--self-contained false`：框架依赖模式，目标机器需安装 [.NET 10 运行时](https://dotnet.microsoft.com/download/dotnet/10.0)（体积小）；如需免运行时分发，改为 `--self-contained true`（体积更大）。
+- 产物位于 `out/publish/win-x64/RimworldDataServer.exe`。
+
 ### 配置 MCP 客户端
 
 把 RimworldDataServer 加入 MCP 客户端配置（示例为 Claude Desktop `claude_desktop_config.json` / VS Code `.vscode/mcp.json` 等标准 JSON 配置）：

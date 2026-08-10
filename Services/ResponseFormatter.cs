@@ -11,6 +11,8 @@ namespace RimworldDataServer.Services;
 /// 工具响应格式化：正文即内容本身，不再包裹 { status, data, durationMs } 信封。
 /// 成功响应：正文 = data 序列化（durationMs 并入顶层），IsError=false；
 /// 错误响应：正文 = { code, message, details, hints, durationMs }，IsError=true，
+/// 字段语义分工（避免重复）：code 为机器可读类别，message 为简短摘要，
+/// details 为详细/结构化信息，hints 为补救建议；
 /// 成功/失败状态由 MCP 协议的 CallToolResult.IsError 表达。
 /// </summary>
 public static class ResponseFormatter
@@ -36,7 +38,11 @@ public static class ResponseFormatter
         return Text(new JsonObject { ["durationMs"] = durationMs }, isError: false);
     }
 
-    /// <summary>错误响应：正文 = { code, message, details, hints, durationMs }，IsError=true。</summary>
+    /// <summary>
+    /// 错误响应：正文 = { code, message, details, hints, durationMs }，IsError=true。
+    /// 字段语义分工（避免重复）：message 为简短可读摘要；details 为详细/结构化信息；
+    /// hints 为补救建议（推荐工具 + 建议重试参数 + 说明），无建议时不传。
+    /// </summary>
     public static CallToolResult Error(string code, string message, object? details = null, IEnumerable<ToolErrorHint>? hints = null, double durationMs = 0)
     {
         var node = new JsonObject
@@ -78,11 +84,12 @@ public static class ResponseFormatter
         }
         catch (ArgumentException ex)
         {
-            return Error("invalid_argument", "Invalid argument", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
+            // ex.Message 已为具体可读说明（如 "name 不能为空。"），直接作为 message 摘要，避免空泛英文。
+            return Error("invalid_argument", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (InvalidOperationException ex)
         {
-            return Error("invalid_operation", "Invalid operation", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
+            return Error("invalid_operation", ex.Message, durationMs: stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (Exception ex)
         {

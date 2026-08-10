@@ -25,6 +25,15 @@ cd RimworldDataServer
 dotnet build RimworldDataServer.slnx -c Release
 ```
 
+**Single-file publish** (optional): bundle into a single executable for easy distribution:
+
+```bash
+dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o out/publish/win-x64
+```
+
+- `--self-contained false`: framework-dependent — the target machine needs the [.NET 10 runtime](https://dotnet.microsoft.com/download/dotnet/10.0) installed (small size); switch to `--self-contained true` for a runtime-independent build (larger).
+- Output: `out/publish/win-x64/RimworldDataServer.exe`.
+
 ### Configure an MCP Client
 
 Add RimworldDataServer to your MCP client configuration (examples are standard JSON configs such as Claude Desktop `claude_desktop_config.json` / VS Code `.vscode/mcp.json`):

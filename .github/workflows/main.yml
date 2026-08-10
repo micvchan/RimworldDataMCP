@@ -100,8 +100,6 @@ jobs:
           -r ${{ matrix.rid }}
           --self-contained false
           -p:PublishSingleFile=true
-          -p:DebugSymbols=false
-          -p:DebugType=None
           -o out/publish/${{ matrix.rid }}
 
       - name: Stage release payload

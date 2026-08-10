@@ -6,17 +6,19 @@ using ModelContextProtocol.Server;
 namespace RimworldDataServer.Services;
 
 /// <summary>
-/// CallTool 参数错误守卫：拦截 MCP SDK 层的参数绑定错误，返回与既有工具一致的结构化错误响应。
-///
-/// 背景：SDK（ModelContextProtocol）对「非 McpException」异常（如必填参数缺失、未知参数名、
-/// 参数类型错误）只返回笼统的 "An error occurred invoking 'X'."，不传播细节，导致客户端无法自纠。
-/// 本守卫通过 CallToolFilter 在两条路径上兜底：
-///  1. 请求侧预校验：对照工具参数 schema，检测未知参数名与缺失的必填参数，直接返回结构化错误
-///     （含预期参数清单与相似参数名建议），不进入工具调用；
-///  2. 异常侧转换：捕获 SDK 参数绑定异常（ArgumentException / JsonException），转为结构化错误。
-/// 工具方法体内的业务校验（如 get_def_template 的 name/defName 二选一）仍由 ResponseFormatter.TryExecute
-/// 处理，本守卫不干预；错误响应保持 { code, message, details, hints, durationMs } 结构（IsError=true）。
-/// </summary>
+    /// CallTool 参数错误守卫：拦截 MCP SDK 层的参数绑定错误，返回与既有工具一致的结构化错误响应。
+    ///
+    /// 背景：SDK（ModelContextProtocol）对「非 McpException」异常（如必填参数缺失、未知参数名、
+    /// 参数类型错误）只返回笼统的 "An error occurred invoking 'X'."，不传播细节，导致客户端无法自纠。
+    /// 本守卫通过 CallToolFilter 在两条路径上兜底：
+    ///  1. 请求侧预校验：对照工具参数 schema，检测未知参数名与缺失的必填参数，直接返回结构化错误
+    ///     （含预期参数清单与相似参数名建议），不进入工具调用；
+    ///  2. 异常侧转换：捕获 SDK 参数绑定异常（ArgumentException / JsonException），转为结构化错误。
+    /// 工具方法体内的业务校验（如 get_def_template 的 name/defName 二选一）仍由 ResponseFormatter.TryExecute
+    /// 处理，本守卫不干预；错误响应保持 { code, message, details, hints, durationMs } 结构（IsError=true）。
+    /// 字段语义分工，避免重复：message 为一句话摘要；details 为结构化明细（missing/unknown/expected/received）；
+    /// hints 仅在存在补救建议（如相似参数名）时给出，不再附带收到的参数快照。
+    /// </summary>
 public static class CallToolErrorGuard
 {
     /// <summary>单个工具参数的 schema 信息。</summary>
@@ -120,6 +122,8 @@ public static class CallToolErrorGuard
 
     /// <summary>
     /// 请求侧预校验：发现未知参数或缺失必填参数时返回结构化错误结果，否则返回 null 放行。
+    /// 响应字段语义分工（避免重复）：message 为一句话摘要；details 为结构化明细
+    /// （missing/unknown/expected/received）；hints 仅在存在相似参数名建议时给出，不附带收到的参数快照。
     /// </summary>
     public static CallToolResult? BuildErrorResult(RequestContext<CallToolRequestParams> request)
     {
@@ -134,46 +138,44 @@ public static class CallToolErrorGuard
         var receivedKeys = new HashSet<string>(paramsValue.Arguments?.Keys ?? [], StringComparer.Ordinal);
         var schemaNames = new HashSet<string>(schema.Select(s => s.Name), StringComparer.Ordinal);
 
-        var unknown = receivedKeys.Where(k => !schemaNames.Contains(k)).ToList();
-        var missing = schema.Where(s => s.Required && !receivedKeys.Contains(s.Name)).Select(s => s.Name).ToList();
+        var unknown = receivedKeys.Where(k => !schemaNames.Contains(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var missing = schema.Where(s => s.Required && !receivedKeys.Contains(s.Name)).Select(s => s.Name).OrderBy(n => n, StringComparer.Ordinal).ToList();
         if (unknown.Count == 0 && missing.Count == 0)
             return null;
 
-        var parts = new List<string>();
-        var hints = new List<ToolErrorHint>();
-        var hintArgs = (object?)paramsValue.Arguments ?? new Dictionary<string, JsonElement?>();
+        // message：一句话摘要（仅陈述问题，不重复 details 明细）。
+        var issues = new List<string>();
         if (missing.Count > 0)
-        {
-            parts.Add("缺少必填参数：" + string.Join("、", missing));
-            foreach (var name in missing)
-                hints.Add(new ToolErrorHint(paramsValue.Name, hintArgs, $"缺少必填参数 '{name}'。"));
-        }
+            issues.Add("缺少必填参数 " + string.Join("、", missing.Select(n => $"'{n}'")));
         if (unknown.Count > 0)
+            issues.Add("未知参数 " + string.Join("、", unknown.Select(u => $"'{u}'")));
+        var message = "参数无效：" + string.Join("；", issues);
+
+        // details：结构化明细，供客户端精确定位问题参数。
+        var details = new Dictionary<string, object?>
         {
-            var tips = unknown.Select(u =>
-            {
-                var sug = FindSuggestion(u, schemaNames);
-                return sug is null ? $"'{u}'" : $"'{u}'（是否想传 '{sug}'？）";
-            });
-            parts.Add("未知参数：" + string.Join("、", tips));
-            foreach (var u in unknown)
-            {
-                var sug = FindSuggestion(u, schemaNames);
-                hints.Add(new ToolErrorHint(paramsValue.Name, hintArgs,
-                    sug is null ? $"未知参数 '{u}' 不在预期参数中。" : $"未知参数 '{u}'，是否想传 '{sug}'？"));
-            }
+            ["missing"] = missing,
+            ["unknown"] = unknown,
+            ["expected"] = FormatExpectedList(schema),
+            ["received"] = receivedKeys.OrderBy(k => k, StringComparer.Ordinal).ToList()
+        };
+
+        // hints：仅对存在相似参数名建议的未知参数给出补救建议（无建议则不产生，避免与 details 重复）。
+        var hints = new List<ToolErrorHint>();
+        foreach (var u in unknown)
+        {
+            var sug = FindSuggestion(u, schemaNames);
+            if (sug is not null)
+                hints.Add(new ToolErrorHint(paramsValue.Name, null, $"未知参数 '{u}'，是否想传 '{sug}'？"));
         }
 
-        parts.Add("预期参数：" + FormatSchema(schema));
-        parts.Add("已收到参数：" + (receivedKeys.Count == 0 ? "（无）" : string.Join("、", receivedKeys)));
-
-        var details = $"调用工具 '{paramsValue.Name}' 失败：参数无效。{string.Join("；", parts)}";
-        return ErrorResult(details, hints, stopwatch.Elapsed.TotalMilliseconds);
+        return ErrorResult(message, details, hints, stopwatch.Elapsed.TotalMilliseconds);
     }
 
     /// <summary>
     /// 异常侧转换：把 SDK 参数绑定异常（缺失必填参数 / 类型错误）转为结构化错误；
     /// 无法识别的异常返回 null，由调用方决定是否重抛。
+    /// message 为摘要、details 为结构化明细，hints 为空（无补救建议）。
     /// </summary>
     public static CallToolResult? BuildErrorFromException(RequestContext<CallToolRequestParams> request, Exception ex)
     {
@@ -185,28 +187,31 @@ public static class CallToolErrorGuard
         var receivedKeys = paramsValue.Arguments is null
             ? (IReadOnlyCollection<string>)Array.Empty<string>()
             : (IReadOnlyCollection<string>)paramsValue.Arguments.Keys;
-        var hintArgs = (object?)paramsValue.Arguments ?? new Dictionary<string, JsonElement?>();
-        var expected = FormatSchema(GetSchemas(request.Server?.Services).TryGetValue(paramsValue.Name, out var schema) ? schema : null);
+        var expectedList = FormatExpectedList(
+            GetSchemas(request.Server?.Services).TryGetValue(paramsValue.Name, out var schema) ? schema : null);
 
         // SDK 绑定错误：必填参数缺失。
         if (ex is ArgumentException && ex.Message.Contains("required parameter", StringComparison.OrdinalIgnoreCase))
         {
             var paramName = ExtractRequiredParamName(ex.Message);
-            var details = $"调用工具 '{paramsValue.Name}' 失败：缺少必填参数 '{paramName}'。" +
-                          $"预期参数：{expected}；已收到参数：{(receivedKeys.Count > 0 ? string.Join("、", receivedKeys) : "（无）")}。";
-            return ErrorResult(details,
-                [new ToolErrorHint(paramsValue.Name, hintArgs, $"缺少必填参数 '{paramName}'。")],
-                stopwatch.Elapsed.TotalMilliseconds);
+            var details = new Dictionary<string, object?>
+            {
+                ["missing"] = new[] { paramName },
+                ["expected"] = expectedList,
+                ["received"] = receivedKeys.OrderBy(k => k, StringComparer.Ordinal).ToList()
+            };
+            return ErrorResult($"缺少必填参数 '{paramName}'", details, null, stopwatch.Elapsed.TotalMilliseconds);
         }
 
         // SDK 绑定错误：参数类型无法转换。
         if (ex is JsonException)
         {
-            var details = $"调用工具 '{paramsValue.Name}' 失败：参数类型错误。" +
-                          $"预期参数：{expected}；已收到参数：{(receivedKeys.Count > 0 ? string.Join("、", receivedKeys) : "（无）")}。";
-            return ErrorResult(details,
-                [new ToolErrorHint(paramsValue.Name, hintArgs, "参数类型与预期不符，请检查参数值类型。")],
-                stopwatch.Elapsed.TotalMilliseconds);
+            var details = new Dictionary<string, object?>
+            {
+                ["expected"] = expectedList,
+                ["received"] = receivedKeys.OrderBy(k => k, StringComparer.Ordinal).ToList()
+            };
+            return ErrorResult("参数类型错误", details, null, stopwatch.Elapsed.TotalMilliseconds);
         }
 
         return null;
@@ -219,6 +224,14 @@ public static class CallToolErrorGuard
         if (schema.Count == 0)
             return "（本工具无参数）";
         return string.Join("、", schema.Select(s => $"{s.Name}({s.TypeDisplay}, {(s.Required ? "必填" : "可选")})"));
+    }
+
+    /// <summary>把 schema 格式化为参数清单数组（details.expected 用），元素格式与 FormatSchema 一致。</summary>
+    private static List<string> FormatExpectedList(IReadOnlyList<ToolParamInfo>? schema)
+    {
+        if (schema is null || schema.Count == 0)
+            return ["（本工具无参数）"];
+        return schema.Select(s => $"{s.Name}({s.TypeDisplay}, {(s.Required ? "必填" : "可选")})").ToList();
     }
 
     private static string ExtractRequiredParamName(string message)
@@ -267,8 +280,8 @@ public static class CallToolErrorGuard
         return prev[b.Length];
     }
 
-    private static CallToolResult ErrorResult(string details, IEnumerable<ToolErrorHint> hints, double durationMs)
+    private static CallToolResult ErrorResult(string message, object details, IEnumerable<ToolErrorHint>? hints, double durationMs)
     {
-        return ResponseFormatter.Error("invalid_argument", "Invalid argument", details, hints, durationMs);
+        return ResponseFormatter.Error("invalid_argument", message, details, hints, durationMs);
     }
 }
