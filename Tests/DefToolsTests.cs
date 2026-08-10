@@ -169,9 +169,8 @@ public class DefToolsTests : IDisposable
 
         Assert.EndsWith("Override.xml", data.GetProperty("filePath").GetString()!, StringComparison.OrdinalIgnoreCase);
 
-        // 补丁数：defName 级 1（PatchOperationAdd 谓词）、类型级 1（Defs/ThingDef 无谓词）。
-        Assert.Equal(1, data.GetProperty("patchCount").GetInt32());
-        Assert.Equal(1, data.GetProperty("typeLevelPatchCount").GetInt32());
+        // 补丁总数：defName 级 1（PatchOperationAdd 谓词）+ 类型级 1（Defs/ThingDef 无谓词）= 2。
+        Assert.Equal(2, data.GetProperty("patchCount").GetInt32());
 
         // 多来源 → definingSources 列出全部来源（loadOrder 升序：Core 在前，ModA 在后；mod 仅包名+来源）。
         var sources = data.GetProperty("definingSources");

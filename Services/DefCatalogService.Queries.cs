@@ -32,13 +32,13 @@ public sealed partial class DefCatalogService
             {
                 throw new ToolErrorException(
                     "def_not_found",
-                    $"未找到 Def: '{trimmed}'（存在但类型为 {string.Join("、", otherTypes)}，与指定类型 '{type.Trim()}' 不匹配）。可先用 search_defs 搜索。",
-                    hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+                    DefNotFoundMessage($"未找到 Def: '{trimmed}'（存在但类型为 {string.Join("、", otherTypes)}，与指定类型 '{type.Trim()}' 不匹配）。可先用 search_defs 搜索。", includeInactive),
+                    hints: DefNotFoundHints(trimmed, includeInactive));
             }
             throw new ToolErrorException(
                 "def_not_found",
-                $"未找到 Def: '{trimmed}'（类型 '{type.Trim()}'）。可先用 search_defs 搜索。",
-                hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+                DefNotFoundMessage($"未找到 Def: '{trimmed}'（类型 '{type.Trim()}'）。可先用 search_defs 搜索。", includeInactive),
+                hints: DefNotFoundHints(trimmed, includeInactive));
         }
 
         var matches = db.EffectiveDefs
@@ -49,8 +49,8 @@ public sealed partial class DefCatalogService
         {
             throw new ToolErrorException(
                 "def_not_found",
-                $"未找到 Def: '{trimmed}'。可先用 search_defs 搜索。",
-                hints: new[] { new ToolErrorHint("search_defs", new { query = trimmed }, "按名称搜索 Def") });
+                DefNotFoundMessage($"未找到 Def: '{trimmed}'。可先用 search_defs 搜索。", includeInactive),
+                hints: DefNotFoundHints(trimmed, includeInactive));
         }
         if (matches.Count == 1) return matches[0];
 
@@ -87,8 +87,8 @@ public sealed partial class DefCatalogService
 
         throw new ToolErrorException(
             "def_not_found",
-            $"未找到 Def: '{defName}'。可先用 search_defs 搜索。",
-            hints: new[] { new ToolErrorHint("search_defs", new { query = defName }, "按名称搜索 Def") });
+            DefNotFoundMessage($"未找到 Def: '{defName}'。可先用 search_defs 搜索。", includeInactive),
+            hints: DefNotFoundHints(defName, includeInactive));
     }
 
     /// <summary>
@@ -749,5 +749,17 @@ public sealed partial class DefCatalogService
         if (modPack != null && !IsSamePack(def.Pack, modPack))
             return false;
         return true;
+    }
+
+    /// <summary>def_not_found 的 message：仅查询激活内容时附上「尝试未激活」的补救提示。</summary>
+    private static string DefNotFoundMessage(string baseMessage, bool includeInactive)
+        => includeInactive ? baseMessage : $"{baseMessage}若目标 Def 来自未激活 mod，可尝试 includeInactive=true 重新查询。";
+
+    /// <summary>def_not_found 的 hints：基础 search_defs 提示；仅查询激活内容时追加「尝试未激活」的带参提示。</summary>
+    private static IEnumerable<ToolErrorHint> DefNotFoundHints(string query, bool includeInactive)
+    {
+        yield return new ToolErrorHint("search_defs", new { query }, "按名称搜索 Def");
+        if (!includeInactive)
+            yield return new ToolErrorHint("search_defs", new { query, includeInactive = true }, "尝试未激活：带 includeInactive=true 重新搜索");
     }
 }

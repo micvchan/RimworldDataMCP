@@ -292,8 +292,7 @@ dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained 
 | `inheritanceDepth` | int | ParentName 跳数 |
 | `mod` | string | 来源 mod，格式为 `包名 (Source)`（如 `ludeon.rimworld (Game)`、`brrainz.harmony (Local)`）；完整信息（name/directoryName/path 等）用 `get_mod_info` 查询 |
 | `filePath` | string | 文件绝对路径 |
-| `patchCount` | int | defName 精确命中的补丁操作数 |
-| `typeLevelPatchCount` | int | 类型级命中数 |
+| `patchCount` | int | 实际影响该 Def 的补丁操作总数（defName 级 + 类型级） |
 | `definingSources` | object[] | 同一 defName 多于一个来源时列出（每项含 `mod`（`包名 (Source)`）、`filePath`、`loadOrder` int）；否则省略 |
 | `translationLanguage` | string | `injectTranslation=true` 时实际注入所用语言（缺翻译回退默认语言 English） |
 | `xml` | string | 继承合并后的完整 XML；`injectTranslation=true` 时为注入翻译后的结果 |

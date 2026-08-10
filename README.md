@@ -292,8 +292,7 @@ Returned fields (inside `data`):
 | `inheritanceDepth` | int | Number of ParentName hops |
 | `mod` | string | Source mod, formatted as `packageId (Source)` (e.g. `ludeon.rimworld (Game)`, `brrainz.harmony (Local)`); use `get_mod_info` for full info (name/directoryName/path etc.) |
 | `filePath` | string | Absolute path of the file |
-| `patchCount` | int | Number of patch operations exactly matching the defName |
-| `typeLevelPatchCount` | int | Number of type-level matches |
+| `patchCount` | int | Total number of patch operations actually affecting the Def (defName-level + type-level) |
 | `definingSources` | object[] | Listed when the same defName has more than one source (each item contains `mod` (`packageId (Source)`), `filePath`, `loadOrder` int); otherwise omitted |
 | `translationLanguage` | string | The language actually used for injection when `injectTranslation=true` (falls back to the default language English when a translation is missing) |
 | `xml` | string | Complete XML after inheritance merge; the post-injection result when `injectTranslation=true` |

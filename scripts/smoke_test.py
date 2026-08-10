@@ -932,11 +932,11 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     check(isinstance(d.get("inheritanceDepth"), int), "inheritanceDepth 应为整数")
     check(d.get("mod"), "应返回来源 mod（包名 (Source)）")
     check(d.get("filePath"), "应返回 filePath")
-    check(isinstance(d.get("patchCount"), int) and isinstance(d.get("typeLevelPatchCount"), int), "patchCount 应为整数")
+    check(isinstance(d.get("patchCount"), int), "patchCount 应为整数")
     check(d.get("xml") and "<ThingDef" in d["xml"], "xml 应为合并后的完整 Def XML")
     print(f"[ok] get_def_data(defName={KNOWN_DEF}) parentName={d['parentName']} "
           f"depth={d['inheritanceDepth']} label={d.get('label')} patchCount={d['patchCount']} "
-          f"typeLevel={d['typeLevelPatchCount']} 耗时={ms:.0f}ms")
+          f"耗时={ms:.0f}ms")
 
     # --- get_def_template（用 defName 的父节点名动态推导，保证真实数据可用）---
     parent_name = d["parentName"]

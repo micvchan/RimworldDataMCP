@@ -34,10 +34,17 @@ public static class GetDefTemplateTool
                     : defs.Where(d => string.Equals(d.Type, typeFilter, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (filtered.Count == 0)
                 {
+                    var baseMessage = $"未找到 Def: '{defName}'（存在但类型为 {filtered.FirstOrDefault()?.Type ?? defs[0].Type}，与指定类型 '{typeFilter}' 不匹配）。可先用 search_defs 搜索。";
+                    var hints = new List<ToolErrorHint> { new("search_defs", new { query = defName.Trim() }, "按名称搜索 Def") };
+                    if (!includeInactive)
+                    {
+                        baseMessage += "若目标 Def 来自未激活 mod，可尝试 includeInactive=true 重新查询。";
+                        hints.Add(new ToolErrorHint("search_defs", new { query = defName.Trim(), includeInactive = true }, "尝试未激活：带 includeInactive=true 重新搜索"));
+                    }
                     throw new ToolErrorException(
                         "def_not_found",
-                        $"未找到 Def: '{defName}'（存在但类型为 {filtered.FirstOrDefault()?.Type ?? defs[0].Type}，与指定类型 '{typeFilter}' 不匹配）。可先用 search_defs 搜索。",
-                        hints: new[] { new ToolErrorHint("search_defs", new { query = defName.Trim() }, "按名称搜索 Def") });
+                        baseMessage,
+                        hints: hints);
                 }
 
                 return new
