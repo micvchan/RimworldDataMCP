@@ -92,8 +92,9 @@ public sealed partial class DefCatalogService
     }
 
     /// <summary>
-    /// 按 defName 返回可能影响该 Def 的补丁：defName 级（xpath defName 谓词）在前，
-    /// type 级（xpath 指向 Def 类型）在后，始终返回。
+    /// 按 defName 返回实际影响该 Def 的补丁：defName 级（xpath 命中该 Def）在前，
+    /// type 级（xpath 命中其祖先模板/类型且实际作用到该 Def）在后。
+    /// 类型级候选（构建期仅按类型关联）会在统一 Defs 文档上重求值，滤掉命中其他模板/内容的无关补丁。
     /// type 可选：跨类型同名的 defName 需要它精确解析目标 Def（决定 type 级补丁范围）。
     /// </summary>
     public PatchQueryResult GetPatchesForDef(string defName, int limit = 5, string? version = null, int offset = 0, bool includeInactive = false, string? type = null)
@@ -112,7 +113,9 @@ public sealed partial class DefCatalogService
         {
             // 类型级 = xpath 指向该类型且无 defName 谓词、且未在 defName 级出现的操作（spec：类型级为「无 defName 谓词」）。
             var inDefName = new HashSet<PatchRecord>(defNameLevel);
-            typeLevel = tl.Where(p => p.MatchedDefNames.Count == 0 && !inDefName.Contains(p)).ToArray();
+            var candidates = tl.Where(p => p.MatchedDefNames.Count == 0 && !inDefName.Contains(p)).ToArray();
+            if (candidates.Length > 0)
+                typeLevel = FilterActuallyAffectingPatches(def, candidates, GetOrCreateAnalyzer(db));
         }
 
         var total = defNameLevel.Count + typeLevel.Length;
@@ -128,6 +131,33 @@ public sealed partial class DefCatalogService
             DefNameLevelCount = defNameLevel.Count,
             TypeLevelCount = typeLevel.Length
         };
+    }
+
+    /// <summary>
+    /// 从类型级候选补丁中筛出实际影响目标 Def 的补丁：在统一 Defs 文档上重求值其全部 xpath，
+    /// 任一 xpath 命中该 Def（DefNames 含之，即命中该 Def 自身或其下任意节点）或命中其祖先模板
+    /// （TemplateNames ∩ ParentChain 非空，即补丁打在目标 Def 继承链上的模板上）即为实际影响。
+    /// 与游戏语义一致：补丁在统一文档上 SelectNodes，模板节点命中会经继承链传导到其全部子 Def。
+    /// </summary>
+    private static PatchRecord[] FilterActuallyAffectingPatches(DefRecord def, IReadOnlyList<PatchRecord> candidates, XpathAnalyzer analyzer)
+    {
+        var parentChain = new HashSet<string>(def.ParentChain, StringComparer.OrdinalIgnoreCase);
+        var matched = new List<PatchRecord>();
+        foreach (var patch in candidates)
+        {
+            foreach (var xpath in patch.XPaths)
+            {
+                var r = analyzer.Match(xpath);
+                if (!r.IsValid || r.MatchedNodeCount == 0) continue;
+                if (r.DefNames.Contains(def.DefName)) { matched.Add(patch); break; }
+                if (r.Types.Contains(def.Type) && r.TemplateNames.Any(parentChain.Contains))
+                {
+                    matched.Add(patch);
+                    break;
+                }
+            }
+        }
+        return matched.ToArray();
     }
 
     /// <summary>

@@ -378,6 +378,43 @@ public class DefCatalogServiceTests : IDisposable
     }
 
     [Fact]
+    public void Patches_TypeLevel_FilteredToActuallyAffecting()
+    {
+        var (service, _, gameDir) = CreateService();
+        var core = WriteGamePack(_temp, gameDir, "Core", "ludeon.rimworld", "Core");
+        WriteXml(_temp, core, "Defs/Things.xml",
+            """
+            <Defs>
+              <ThingDef Name="ResourceBase"><label>resource</label><stuffProps><categories><li>Woody</li></categories></stuffProps></ThingDef>
+              <ThingDef Name="PlantBase"><label>plant</label><stuffProps><categories><li>Plant</li></categories></stuffProps></ThingDef>
+              <ThingDef ParentName="ResourceBase"><defName>Wood</defName><label>wood</label></ThingDef>
+              <ThingDef ParentName="PlantBase"><defName>Tree</defName><label>tree</label></ThingDef>
+            </Defs>
+            """);
+        var modP = WriteMod(_temp, Path.Combine(gameDir, "Mods"), "PatchMod", "Author.Patch", "Patch");
+        WriteXml(_temp, modP, "Patches/All.xml",
+            """
+            <Patch>
+              <Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[@Name="ResourceBase"]/stuffProps</xPath><value>x</value></Operation>
+              <Operation Class="PatchOperationAdd"><xPath>Defs/ThingDef[@Name="PlantBase"]/stuffProps</xPath><value>y</value></Operation>
+            </Patch>
+            """);
+        WriteModsConfig(_temp, gameDir, "ludeon.rimworld", "Author.Patch");
+
+        // Wood 继承 ResourceBase：只返回命中其祖先模板的补丁，PlantBase 的无关补丁被滤掉。
+        var wood = service.GetPatchesForDef("Wood");
+        Assert.Equal(1, wood.Total);
+        Assert.Equal(0, wood.DefNameLevelCount);
+        Assert.Equal(1, wood.TypeLevelCount);
+        Assert.Equal("Defs/ThingDef[@Name=\"ResourceBase\"]/stuffProps", wood.Patches[0].XPaths.Single());
+
+        // Tree 继承 PlantBase：反之。
+        var tree = service.GetPatchesForDef("Tree");
+        Assert.Equal(1, tree.Total);
+        Assert.Equal("Defs/ThingDef[@Name=\"PlantBase\"]/stuffProps", tree.Patches[0].XPaths.Single());
+    }
+
+    [Fact]
     public void Patches_PatchFileStats_And_Fingerprint()
     {
         var (service, _, gameDir) = CreateService();

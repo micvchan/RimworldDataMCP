@@ -8,7 +8,7 @@ namespace RimworldDataServer;
 [McpServerToolType]
 public static class GetDefPatchesTool
 {
-    [McpServerTool(Name = "get_def_patches"), Description("按 defName 返回可能影响该 Def 的 XML 补丁：defName 级（xPath 含 defName=\"...\" 谓词，优先级最高）在前，类型级（xPath 指向该 Def 类型且无 defName 谓词，如 Defs/ThingDef）在后。每个补丁条目包含操作类名、全部 xPath、matchLevel（defName/type）、来源 mod、文件与完整操作 XML。limit 默认 5（1–50 可调）。")]
+    [McpServerTool(Name = "get_def_patches"), Description("按 defName 返回会影响该 Def 的 XML 补丁：defName 级（xPath 命中该 Def，优先级最高）在前，类型级（xPath 命中其祖先模板/类型且实际作用到该 Def）在后；已滤掉仅命中其他模板/内容的无关补丁。每个补丁条目包含操作类名、全部 xPath、matchLevel（defName/type）、来源 mod、文件与完整操作 XML。limit 默认 5（1–50 可调）。")]
     public static CallToolResult GetDefPatches(
         [Description("要查询的 Def 的 defName（大小写不敏感）。")] string defName,
         [Description("可选的 Def 类型过滤（如 \"ThingDef\"，忽略大小写）：不同类型 Def 可重名，跨类型同名的 defName 需要它精确指定要查询的类型。")] string? type = null,

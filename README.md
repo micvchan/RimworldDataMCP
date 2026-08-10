@@ -399,10 +399,10 @@ Error codes: `invalid_regex` (invalid regex), `invalid_xpath` (invalid xpath), `
 
 #### `get_def_patches`
 
-Returns the patch XML that could affect a Def by `defName`, top 5 by default. Relevance is determined with **the same XPath evaluation the game uses** (**without applying patches**): all raw Def/template nodes are merged into a unified `<Defs>` document (replicating `LoadedModManager.CombineIntoUnifiedXML`), and each patch `<xPath>` is evaluated with `SelectNodes` (replicating `PatchOperation.ApplyWorker`), supporting hits on **single or multiple Defs** (any XPath 1.0 such as `or`/`and`, `contains()`, numeric comparisons, case-sensitive). For same-defName cross-type defs, use `type` to pin down the target Def (which determines the type-level patch scope):
+Returns the patch XML that **actually affects** a Def by `defName`, top 5 by default. Relevance is determined with the same game-style XPath evaluation (patches are **not applied**), supporting arbitrary XPath 1.0 (case-sensitive); for same-defName cross-type defs, use `type` to pin down the target Def:
 
-- defName-level (xpath contains a `defName="..."` predicate or conditionally hits a subset): exact hit, highest priority, `matchLevel="defName"`;
-- type-level (no defName predicate and hits all Defs of that type, e.g. `Defs/<type>`): hits all Defs of that type, `matchLevel="type"`, always returned.
+- defName-level (xpath hits the Def itself or any node under it): exact hit, highest priority, `matchLevel="defName"`;
+- type-level (xpath without a defName predicate): only patches that actually apply to the Def are kept — the xpath hits the Def, or hits a template on its inheritance chain (`@Name` match present in `parentChain`); unrelated patches are filtered out, `matchLevel="type"`.
 
 Returned fields (inside `data`):
 

@@ -399,10 +399,10 @@ dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained 
 
 #### `get_def_patches`
 
-按 `defName` 返回可能影响该 Def 的补丁 XML，默认前 5 个。相关性用**游戏同款 XPath 求值**判断（**不执行补丁**）：把全部原始 Def/模板节点合并成统一 `<Defs>` 文档（复刻 `LoadedModManager.CombineIntoUnifiedXML`），对每个补丁 `<xPath>` 执行 `SelectNodes`（复刻 `PatchOperation.ApplyWorker`），支持命中**单个或多个 Def**（`or`/`and`、`contains()`、数值比较等任意 XPath 1.0，大小写敏感）。跨类型同名的 defName 用 `type` 精确指定目标 Def（决定类型级补丁范围）：
+按 `defName` 返回**实际影响**该 Def 的补丁 XML，默认前 5 个。用游戏同款 XPath 求值判断相关性（不执行补丁），支持任意 XPath 1.0（大小写敏感）；跨类型同名的 defName 用 `type` 精确指定目标 Def：
 
-- defName 级（xpath 含 `defName="..."` 谓词或条件命中子集）：精确命中，优先级最高，`matchLevel="defName"`；
-- 类型级（无 defName 谓词且命中该类型全部 Def，如 `Defs/<类型>`）：命中该类型全部 Def，`matchLevel="type"`，始终返回。
+- defName 级（xpath 命中该 Def 自身或其下任意节点）：精确命中，优先级最高，`matchLevel="defName"`；
+- 类型级（无 defName 谓词）：仅保留实际作用到该 Def 的补丁——xpath 命中该 Def，或命中其继承链上的模板（`@Name` 命中且在 `parentChain` 中），无关补丁被滤除，`matchLevel="type"`。
 
 返回字段（`data` 内）：
 
