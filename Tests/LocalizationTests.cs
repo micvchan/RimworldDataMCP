@@ -6,7 +6,7 @@ using RimworldDataServer.Services;
 namespace RimworldDataServer.Tests;
 
 /// <summary>
-/// 阶段三本地化测试：语言发现（游戏优先顺序/legacy 目录名）、Keyed/DefInjected 覆盖（mod 加载顺序）、
+/// 本地化测试：语言发现（游戏优先顺序/legacy 目录名）、Keyed/DefInjected 覆盖（mod 加载顺序）、
 /// 激活/默认语言与回退链、search_defs 翻译搜索（label/description、description 低于 label）、
 /// get_def_data 注入、find_translation/list_languages 工具、缓存 round-trip 与语言文件增量。
 /// </summary>

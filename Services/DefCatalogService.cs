@@ -150,7 +150,7 @@ public sealed partial class DefCatalogService
                             timings.Measure(ref timings.CacheWriteMs, () => _cacheStore.ApplyFileChanges(cacheKey, changes));
                             var patchRecompute = BuildIncrementalPatchRecompute(changes);
 
-                            // ①（P0-3）内存 record 集套用：语言文件未变且内存有上一构建时，以它为基删旧加新
+                            // 内存 record 集套用：语言文件未变且内存有上一构建时，以它为基删旧加新
                             // （跳过 ReadAllRows 全量行读取 ~1.9s）；语言文件变了 → 回退 ReadAllRows 取
                             // def/模板/补丁，本地化改由 ParseAllLanguages 重解析全部语言文件后内存合并
                             // （SQLite 不再存 raw 贡献行、不再 SQL 重算生效，WriteLocalization 落库内存结果）。

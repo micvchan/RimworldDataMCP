@@ -11,7 +11,7 @@ namespace RimworldDataServer.Services;
 public sealed partial class DefCatalogService
 {
     // ------------------------------------------------------------------
-    // 本地化查询 API（阶段三）
+    // 本地化查询 API（）
     // ------------------------------------------------------------------
 
     /// <summary>全部已加载语言（按 folderName 排序）；mod 非空时仅保留含该来源语言目录的语言。</summary>

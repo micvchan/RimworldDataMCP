@@ -227,7 +227,7 @@ class MockRimworld:
         )
         self._write(g / "Mods" / "ModLF" / "Fifteens" / "Assemblies" / "LF15.dll", b"")
         self._write(g / "Mods" / "ModLF" / "Shared" / "Assemblies" / "LFShared.dll", b"")
-        # --- 阶段二：Def 数据库数据 -------------------------------------------------
+        # --- Def 数据库数据 -------------------------------------------------
         # 游戏内容包 Core（About + Defs + Patches）：模板 BaseMeleeWeapon（Name/label/statBases）
         # + 2 个 ThingDef（MeleeWeapon_Knife / MeleeWeapon_Sword），statBases 供继承合并断言。
         # defName 用子元素形式（与真实 1.6 游戏数据一致；XPath 谓词 [defName="X"] 仅匹配子元素）。
@@ -1034,7 +1034,7 @@ def session_initialize_and_queries(client: McpClient, perf: list[tuple[str, floa
     print(f"[ok] list_def_types types={lt['types']} total={lt['total']} 耗时={ms_lt:.0f}ms "
           f"(mod=Core total={lt_mod['total']} 耗时={ms_ltm:.0f}ms)")
 
-    # --- 阶段三：本地化（语言）冒烟 ---
+    # --- 本地化（语言）冒烟 ---
     (langs, ms) = measure("list_languages", perf,
                           lambda: ok(call_tool(client, "list_languages"), "list_languages"))
     check(isinstance(langs.get("languages"), list) and len(langs["languages"]) >= 1,

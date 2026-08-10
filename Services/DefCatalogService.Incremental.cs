@@ -154,7 +154,7 @@ public sealed partial class DefCatalogService
     }
 
     /// <summary>
-    /// ①（P0-3）以内存中上一构建的 DefDatabase 为基，按 FileChange 删旧加新生成更新后的
+    /// 以内存中上一构建的 DefDatabase 为基，按 FileChange 删旧加新生成更新后的
     /// def/模板/补丁数组（跳过 ReadAllRows 全量行读取）。仅适用于无语言文件变更的场景。
     /// 数组无需整体重排：BuildDefDatabase 内部按 (loadOrder, file, seq) 排序，
     /// 同 (loadOrder, file) 组的有效 def 判定只依赖组内 seq 序（旧记录保持原序，新记录为解析序）。
@@ -196,7 +196,7 @@ public sealed partial class DefCatalogService
         return (defs.ToArray(), templates.ToArray(), patches.ToArray());
     }
 
-    /// <summary>①（P0-3）无语言变更时复用内存 LocalizationIndex 的生效条目（零读取，~O(生效条目) 重构）。</summary>
+    /// <summary>无语言变更时复用内存 LocalizationIndex 的生效条目（零读取，~O(生效条目) 重构）。</summary>
     private static LocalizationBuildData ReuseLocalizationBuildData(DefDatabase prevDb)
     {
         var keyed = new List<KeyedEntry>();
