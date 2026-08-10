@@ -66,7 +66,7 @@ public sealed partial class DefCatalogService
             Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
             var tarLangCount = discovery.LanguageDirs.Count(d => d.TarPath != null);
-            Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count} tarLangs={tarLangCount}");
+            Perf($"discover done {timings.DiscoverMs}ms files={discovery.Fingerprint.Files.Count} packs={discovery.Packs.Count} langDirs={discovery.LanguageDirs.Count} tarLangs={tarLangCount} detail[{discovery.DiscoverDetail}]");
             var versionKey = discovery.VersionKey;
             // SQLite 缓存键与内存键一致（版本 + 模式）：两种模式分开缓存，互不覆盖。
             var cacheKey = DbCacheKey(versionKey, includeInactive);

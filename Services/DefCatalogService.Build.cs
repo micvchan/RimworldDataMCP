@@ -22,13 +22,23 @@ public sealed partial class DefCatalogService
     /// <summary>内容包发现 + 统一排序 + 加载目录 + 生效文件收集（仅 stat，不解析 XML）。</summary>
     internal BuildDiscoveryResult Discover(string? version, bool includeInactive)
     {
+        // discover 子阶段计时：拆成 versionResolve/contentPacks/installedSet/tarCacheRead/collect/
+        // tarWriteBack/merge/fingerprint，随 [perf] discover done 行输出（DiscoverDetail），
+        // 便于定位冷启动耗时去向（首次 GetCatalog 扫描、目录枚举 stat、tar 枚举、合并/指纹等）。
+        long msVersionResolve = 0, msContentPacks = 0, msInstalledSet = 0, msTarCacheRead = 0,
+             msCollect = 0, msTarWriteBack = 0, msMerge = 0, msFingerprint = 0;
+        var sw = Stopwatch.StartNew();
+
         var (key, target, versionString) = ResolveVersion(version);
         var catalog = _catalog.GetCatalog();
+        sw.Stop(); msVersionResolve = sw.ElapsedMilliseconds;
 
-        // 1. 内容包发现与统一排序。
+        sw.Restart();
         var (packEntries, activeOrder, activeModsKnown) = BuildContentPacks(includeInactive);
+        sw.Stop(); msContentPacks = sw.ElapsedMilliseconds;
 
         // MayRequire 判定集合：「已安装或激活」= activePackageIds ∪ 全部内容包 packageId ∪ 全部 mod packageId。
+        sw.Restart();
         var installedOrActive = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (catalog.ActivePackageIds is { } activeIds) installedOrActive.UnionWith(activeIds);
         foreach (var entry in packEntries) installedOrActive.Add(entry.Pack.PackageId);
@@ -36,13 +46,18 @@ public sealed partial class DefCatalogService
 
         // ModsConfig.xml 无法读取（激活状态未知）时，loadFolders 的激活条件按「全部可加载」处理（与 ModCatalogService 一致）。
         var activePackageIds = catalog.ModsConfigPath != null ? catalog.ActivePackageIds : null;
+        sw.Stop(); msInstalledSet = sw.ElapsedMilliseconds;
 
         // 2. 加载目录与文件收集（仅 stat；含 Defs/Patches/Languages 三类）。
         // 按内容包并行收集（目录枚举 + 文件 stat 是 IO 密集）；DirSeq 在合并阶段统一赋号，
         // 保证语言目录遍历顺序与旧实现（packEntries 顺序）一致。
         // tar 条目列表缓存：单连接读入内存字典（避免每 tar 一次连接）；枚举到的变更条目收集后单事务写回。
+        sw.Restart();
         var tarEntryCache = _cacheStore?.ReadTarEntries()
                             ?? new ConcurrentDictionary<string, (long Length, long MtimeTicks, List<string> Names)>(StringComparer.OrdinalIgnoreCase);
+        sw.Stop(); msTarCacheRead = sw.ElapsedMilliseconds;
+
+        sw.Restart();
         var pendingTarWrites = new ConcurrentBag<(string TarPath, long Length, long MtimeTicks, List<string> Names)>();
         var packResults = new (List<PendingFile> Files, List<LanguageDir> LangDirs)[packEntries.Count];
         Parallel.For(0, packEntries.Count, i =>
@@ -79,11 +94,15 @@ public sealed partial class DefCatalogService
             }
             packResults[i] = (localFiles, localLangs);
         });
+        sw.Stop(); msCollect = sw.ElapsedMilliseconds;
 
         // 单事务写回本次实际枚举过的 tar 条目列表（仅 tar 新增/变化时非空）。
+        sw.Restart();
         if (_cacheStore != null && !pendingTarWrites.IsEmpty)
             _cacheStore.WriteTarEntries(pendingTarWrites.ToList());
+        sw.Stop(); msTarWriteBack = sw.ElapsedMilliseconds;
 
+        sw.Restart();
         var files = new List<PendingFile>();
         var languageDirs = new List<LanguageDir>();
         long langSeq = 0;
@@ -93,7 +112,9 @@ public sealed partial class DefCatalogService
             foreach (var ld in pl)
                 languageDirs.Add(ld with { DirSeq = langSeq++ });
         }
+        sw.Stop(); msMerge = sw.ElapsedMilliseconds;
 
+        sw.Restart();
         var fingerprint = new DefFingerprint
         {
             Version = key,
@@ -110,6 +131,11 @@ public sealed partial class DefCatalogService
                 IsPatch = f.Kind == FileKind.Patches
             }).ToList()
         };
+        sw.Stop(); msFingerprint = sw.ElapsedMilliseconds;
+
+        var detail = $"versionResolve={msVersionResolve}ms contentPacks={msContentPacks}ms installedSet={msInstalledSet}ms " +
+                     $"tarCacheRead={msTarCacheRead}ms collect={msCollect}ms tarWriteBack={msTarWriteBack}ms " +
+                     $"merge={msMerge}ms fingerprint={msFingerprint}ms";
 
         return new BuildDiscoveryResult
         {
@@ -118,7 +144,8 @@ public sealed partial class DefCatalogService
             Fingerprint = fingerprint,
             LanguageDirs = languageDirs,
             ActiveModsKnown = activeModsKnown,
-            InstalledOrActive = installedOrActive
+            InstalledOrActive = installedOrActive,
+            DiscoverDetail = detail
         };
     }
 

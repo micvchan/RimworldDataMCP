@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -487,13 +488,16 @@ public class ModCatalogService
 
     private static List<ModRecord> ScanModsRoot(string root, ModSource source)
     {
-        var result = new List<ModRecord>();
-        if (!Directory.Exists(root)) return result;
+        if (!Directory.Exists(root)) return new List<ModRecord>();
 
-        foreach (var dir in Directory.EnumerateDirectories(root))
+        // 并行扫描 mod 目录：每个目录独立做 2~3 次文件读取 + About.xml/LoadFolders.xml 解析（IO 密集，无共享状态）。
+        // 结果顺序由调用方（Scan）统一排序（Source + DirectoryName），与扫描顺序无关。
+        var dirs = Directory.EnumerateDirectories(root).ToArray();
+        var result = new ConcurrentBag<ModRecord>();
+        Parallel.ForEach(dirs, dir =>
         {
             var aboutPath = Path.Combine(dir, "About", "About.xml");
-            if (!File.Exists(aboutPath)) continue;
+            if (!File.Exists(aboutPath)) return;
 
             var (packageId, name) = ReadAbout(aboutPath);
             result.Add(new ModRecord
@@ -506,9 +510,9 @@ public class ModCatalogService
                 WorkshopId = ReadPublishedFileId(Path.Combine(dir, "About")),
                 LoadFolders = LoadFoldersConfig.ParseFromFile(Path.GetFullPath(dir))
             });
-        }
+        });
 
-        return result;
+        return result.ToList();
     }
 
     private static (string? PackageId, string? Name) ReadAbout(string aboutPath)

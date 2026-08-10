@@ -28,6 +28,9 @@ public sealed partial class DefCatalogService
 
         /// <summary>「已安装或激活」packageId 集合（MayRequire 判定用）。</summary>
         public required HashSet<string> InstalledOrActive { get; init; }
+
+        /// <summary>discover 子阶段耗时明细（versionResolve/contentPacks/installedSet/tarCacheRead/collect/tarWriteBack/merge/fingerprint）。</summary>
+        public string DiscoverDetail { get; init; } = "";
     }
 
     /// <summary>ParseFiles 的返回：Def/模板/补丁记录 + 本地化构建数据。</summary>
