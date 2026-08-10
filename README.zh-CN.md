@@ -4,7 +4,7 @@
 
 RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
 
-1. **游戏与 mod 定位**：自动定位游戏与创意工坊目录，扫描本地与创意工坊中的全部 mod（解析包名、激活状态、重复检测），游戏本体内容包与 mod 统一纳入；并给出 mod 在指定版本下实际加载的程序集路径，供 [DecompilerServer](../DecompilerServer/README.md) 的 `load_assembly` 使用。
+1. **游戏与 mod 定位**：自动定位游戏与创意工坊目录，扫描本地与创意工坊中的全部 mod（解析包名、激活状态、重复检测），游戏本体内容包与 mod 统一纳入；并给出 mod 在指定版本下实际加载的程序集路径，供 [DecompilerServer](https://github.com/pardeike/DecompilerServer/blob/main/README.md) 的 `load_assembly` 使用。
 2. **Def 数据数据库**：覆盖游戏与全部 mod 的 Def（XML），按游戏语义处理 XML 继承与补丁相关性，持久化为 SQLite 缓存（`defdb.db`）并支持增量更新。
 3. **本地化数据**：覆盖全部加载内容包的 `Languages` 目录（**DefInjected** 与 **Keyed**），随 `defdb.db` 一起持久化与增量更新。
 

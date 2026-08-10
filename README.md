@@ -4,7 +4,7 @@
 
 RimworldDataServer is an MCP (Model Context Protocol) server for *RimWorld* that provides three categories of capabilities:
 
-1. **Game and mod discovery**: Locates the game and Workshop directories, scans all local and Workshop mods (package IDs, activation state, duplicate detection). Game content packs are included uniformly with mods. Also returns the assembly paths a mod would actually load for a given game version, for use with `load_assembly` in [DecompilerServer](../DecompilerServer/README.md).
+1. **Game and mod discovery**: Locates the game and Workshop directories, scans all local and Workshop mods (package IDs, activation state, duplicate detection). Game content packs are included uniformly with mods. Also returns the assembly paths a mod would actually load for a given game version, for use with `load_assembly` in [DecompilerServer](https://github.com/pardeike/DecompilerServer/blob/main/README.md).
 2. **Def data database**: Covers all Defs (XML) from the game and all mods, processing XML inheritance and patch relevance per game semantics, persisted as a SQLite cache (`defdb.db`) with incremental updates.
 3. **Localization data**: Covers the `Languages` directories of all loaded content packs (**DefInjected** and **Keyed**), persisted and incrementally updated together with `defdb.db`.
 
