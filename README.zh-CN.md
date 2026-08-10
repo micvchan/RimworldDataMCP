@@ -433,7 +433,7 @@ dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained 
 |---|---|---|
 | `defName` | — | Def 名称（必填） |
 | `type` | `null` | 可选的 Def 类型（忽略大小写）：跨类型同名的 defName 用它精确指定要查询的类型 |
-| `limit` | `5` | 返回条数上限（0=全部，实际最大 50） |
+| `limit` | `5` | 返回条数上限（最大 50） |
 | `offset` | `0` | 分页偏移：跳过前 `offset` 条匹配后再返回 |
 | `version` | `current` | 目标版本 |
 | `includeInactive` | `false` | 是否额外纳入未激活的 mod。默认 false：仅查询已激活内容 |

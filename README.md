@@ -433,7 +433,7 @@ Arguments:
 |---|---|---|
 | `defName` | — | Def name (required) |
 | `type` | `null` | Optional Def type (case-insensitive): pins down the type when the same defName spans multiple types |
-| `limit` | `5` | Maximum number of results (0=all, actually capped at 50) |
+| `limit` | `5` | Maximum number of results (capped at 50) |
 | `offset` | `0` | Pagination offset: skip the first `offset` matches before returning |
 | `version` | `current` | Target version |
 | `includeInactive` | `false` | Whether to additionally include inactive mods (default: active content only) |
