@@ -63,6 +63,9 @@ public sealed partial class DefCatalogService
         lock (_gate)
         {
             var timings = new BuildTimings();
+            // totalMs 从管线入口计时（含 discover 阶段）：与 timings[discover=...] 对照时不会出现
+            // totalMs < discover 的误导性矛盾（旧实现 Stopwatch 在 discover 之后才启动）。
+            var sw = Stopwatch.StartNew();
             Perf($"initialize start version={version ?? "current"} includeInactive={includeInactive} forceRefresh={forceRefresh}");
             var discovery = timings.Measure(ref timings.DiscoverMs, () => Discover(version, includeInactive));
             var tarLangCount = discovery.LanguageDirs.Count(d => d.TarPath != null);
@@ -71,7 +74,6 @@ public sealed partial class DefCatalogService
             // SQLite 缓存键与内存键一致（版本 + 模式）：两种模式分开缓存，互不覆盖。
             var cacheKey = DbCacheKey(versionKey, includeInactive);
             _lastParsedFiles = null;
-            var sw = Stopwatch.StartNew();
 
             DefDatabase db;
             string updateMode;
@@ -235,7 +237,7 @@ public sealed partial class DefCatalogService
             foreach (var def in db.Defs) _defOwners[def] = db;
             Perf($"initialize done updateMode={updateMode} totalMs={sw.ElapsedMilliseconds} defCount={db.Stats.DefCount} "
                  + $"timings[discover={timings.DiscoverMs} parse={timings.ParseMs} index={timings.IndexMs} "
-                 + $"cacheRead={timings.CacheReadMs} cacheWrite={timings.CacheWriteMs} diff={timings.DiffMs}]");
+                 + $"cacheRead={timings.CacheReadMs} cacheWrite={timings.CacheWriteMs} diff={timings.DiffMs}]（totalMs 含 discover）");
 
             return new DefDatabaseState
             {
