@@ -64,6 +64,10 @@ To explicitly specify directories (optional), append arguments:
 }
 ```
 
+### Built-in Skill
+
+The server ships with a skill file at `skills/rimworld-data/SKILL.md` covering the tool map, core concepts, typical workflows, error recovery, and tool-choice guidance. It becomes available to the agent as soon as the MCP server is configured in your client — no extra setup required.
+
 ### Startup Arguments
 
 | Argument | Description |

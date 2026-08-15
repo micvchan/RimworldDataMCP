@@ -64,6 +64,10 @@ dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained 
 }
 ```
 
+### 内置 Skill
+
+服务器自带 Skill 文件 `skills/rimworld-data/SKILL.md`，涵盖工具总览、核心概念、典型工作流、错误恢复与工具选择建议。在 MCP 客户端中配置好本服务器后即可直接使用，无需额外设置。
+
 ### 启动参数
 
 | 参数 | 说明 |
