@@ -135,6 +135,62 @@ public class LocalizationTests : LocalizationTestBase
     }
 
     [Fact]
+    public void MultiLoadFolder_SameLanguageAcrossFolders_AllTranslationsIndexed()
+    {
+        // 回归：mod 经 LoadFolders.xml 定义多个加载目录（"/"、"1.5"、"1.5/Ideology"），各目录都带
+        // ChineseSimplified 语言目录。此前按目录名去重只登记首个（1.5/Ideology），主目录（1.5）的翻译
+        // 文件因反推不出语言目录被静默丢弃；修复后按路径登记全部语言目录，两个目录的翻译都应生效。
+        var modB = _temp.CreateDir("game", "Mods", "ModB");
+        _temp.CreateFileIn(modB, "About/About.xml",
+            """<?xml version="1.0" encoding="utf-8"?><ModMetaData><name>Mod B</name><packageId>Author.ModB</packageId></ModMetaData>""");
+        _temp.CreateFileIn(modB, "LoadFolders.xml",
+            """
+            <loadFolders>
+              <v1.5>
+                <li>/</li>
+                <li>1.5</li>
+                <li IfModActive="ludeon.rimworld">1.5/Ideology</li>
+              </v1.5>
+            </loadFolders>
+            """);
+        // 主加载目录（"1.5"，加载顺序靠后）的翻译——修复前被丢弃。
+        _temp.CreateFileIn(modB, "1.5/Languages/ChineseSimplified/DefInjected/ThingDef/MainThing.xml",
+            "<LanguageData><MainThing.label>主目录机械冲压机</MainThing.label></LanguageData>");
+        // 副加载目录（"1.5/Ideology"，加载顺序靠前）的翻译——修复前唯一登记，仍应生效。
+        _temp.CreateFileIn(modB, "1.5/Ideology/Languages/ChineseSimplified/DefInjected/StyleCategoryDef/SubStyle.xml",
+            "<LanguageData><SubStyle.label>副目录样式</SubStyle.label></LanguageData>");
+
+        _temp.CreateFileIn(GameDir, "Config/ModsConfig.xml",
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <ModsConfigData>
+              <activeMods>
+                <li>ludeon.rimworld</li>
+                <li>Author.ModA</li>
+                <li>Author.ModB</li>
+              </activeMods>
+            </ModsConfigData>
+            """);
+
+        var zh = Catalog.ResolveLanguage(null, "ChineseSimplified")!;
+        Assert.Equal("ChineseSimplified (简体中文)", zh.FolderName);
+
+        // 主加载目录的翻译必须被索引（ThingDef）。
+        var (main, _) = Catalog.SearchDefInjected("MainThing", false, null, zh, 10);
+        var mainEntry = main.FirstOrDefault(m => m.Entry.DefName == "MainThing");
+        Assert.NotNull(mainEntry);
+        Assert.Equal("ThingDef", mainEntry.Entry.DefType);
+        Assert.Equal("主目录机械冲压机", mainEntry.Entry.Value);
+
+        // 副加载目录的翻译仍生效（StyleCategoryDef）。
+        var (sub, _) = Catalog.SearchDefInjected("SubStyle", false, null, zh, 10);
+        var subEntry = sub.FirstOrDefault(m => m.Entry.DefName == "SubStyle");
+        Assert.NotNull(subEntry);
+        Assert.Equal("StyleCategoryDef", subEntry.Entry.DefType);
+        Assert.Equal("副目录样式", subEntry.Entry.Value);
+    }
+
+    [Fact]
     public void KeyedOverride_FollowsModLoadOrder()
     {
         var english = Catalog.ResolveLanguage(null, "English")!;

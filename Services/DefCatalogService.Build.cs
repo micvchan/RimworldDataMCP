@@ -68,17 +68,21 @@ public sealed partial class DefCatalogService
             var localFiles = new List<PendingFile>();
             var seenFileKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var localLangs = new List<LanguageDir>();
-            // 同 mod 内同语言目录名只处理一次（复刻 LanguageDatabase.InitAllMetadata 的 per-mod hashSet）。
-            var seenLangDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // 语言目录按绝对路径去重登记（而非按目录名）：同一 mod 的多加载目录（LoadFolders.xml 的
+            // "1.6" 与 "1.6/Ideology" 等）可能各自带同名语言目录，而 CollectFolderFiles 会把它们全部收进
+            // 指纹（key 不含加载目录）。每个目录都必须登记，否则解析时按文件路径反推语言目录会落空、
+            // 该目录的翻译被静默丢弃。复刻游戏 LoadedLanguage.AllDirectories：翻译内容取自全部加载目录，
+            // 仅元数据（LanguageInfo）按首个目录读取（BuildLanguageRecords 取 DirSeq 首个）。
+            // 同名真实目录与 tar 的相对文件 key 相同：真实目录先收集 → tar 内容被 key 去重掉（目录优先）。
+            var seenLangDirPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int folderIdx = 0; folderIdx < resolution.Folders.Count; folderIdx++)
             {
                 var folder = resolution.Folders[folderIdx];
                 CollectFolderFiles(entry.Pack, folder.Path, localFiles, seenFileKeys);
 
-                // 真实目录先于 tar 入表：同名 tar 被忽略（目录优先，与社区安装约定一致）。
                 foreach (var langFolder in ModContentResolver.CollectLanguageFolders(folder.Path))
                 {
-                    if (!seenLangDirNames.Add(langFolder.Name)) continue;
+                    if (!seenLangDirPaths.Add(langFolder.Path)) continue;
                     if (langFolder.IsTar)
                         CollectTarLanguageFiles(entry.Pack, langFolder.Path, langFolder.Name, localFiles, seenFileKeys, tarEntryCache, pendingTarWrites);
                     localLangs.Add(new LanguageDir
