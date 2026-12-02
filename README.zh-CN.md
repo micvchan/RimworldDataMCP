@@ -2,6 +2,8 @@
 
 > **中文** | [English](./README.md)
 
+> **Fork 说明** — 本仓库 fork 自 [afbqwer/RimworldDataMCP](https://github.com/afbqwer/RimworldDataMCP)。原始代码为 MIT 许可，版权归 afbqwer（2025），`LICENSE` 文件保持不变。本 fork 的改动（MCP 互操作层与 `set_interop`、扫描失败不再伪装成“干净”、构建产物不入库）由 [micvchan](https://github.com/micvchan) 完成，均可从 git 历史中查到；上游更新可通过 `upstream` 远端拉取。
+
 RimworldDataServer 是一个面向《Rimworld》的 MCP（Model Context Protocol）服务器，提供三类能力：
 
 1. **游戏与 mod 定位**：自动定位游戏与创意工坊目录，扫描本地与创意工坊中的全部 mod（解析包名、激活状态、重复检测），游戏本体内容包与 mod 统一纳入；并给出 mod 在指定版本下实际加载的程序集路径，供 [DecompilerServer](https://github.com/pardeike/DecompilerServer/blob/main/README.md) 的 `load_assembly` 使用。

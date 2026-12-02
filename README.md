@@ -2,6 +2,8 @@
 
 > **English** | [中文](./README.zh-CN.md)
 
+> **Fork notice** — This repository is a fork of [afbqwer/RimworldDataMCP](https://github.com/afbqwer/RimworldDataMCP). The original code is MIT licensed, © 2025 afbqwer; the `LICENSE` file is unchanged. Changes made in this fork (MCP interop layer with `set_interop`, scan failures reported instead of silently passing as "clean", build artifacts kept out of git) are by [micvchan](https://github.com/micvchan) and are visible in the git history. Upstream changes can be pulled from the `upstream` remote.
+
 RimworldDataServer is an MCP (Model Context Protocol) server for *RimWorld* that provides three categories of capabilities:
 
 1. **Game and mod discovery**: Locates the game and Workshop directories, scans all local and Workshop mods (package IDs, activation state, duplicate detection). Game content packs are included uniformly with mods. Also returns the assembly paths a mod would actually load for a given game version, for use with `load_assembly` in [DecompilerServer](https://github.com/pardeike/DecompilerServer/blob/main/README.md).
