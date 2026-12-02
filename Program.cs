@@ -129,7 +129,7 @@ public partial class Program
         builder.Services
             .AddMcpServer(ConfigureMcpServerOptions) // core MCP server services
             .WithStdioServerTransport() // stdio transport for MCP clients
-            .WithToolsFromAssembly();   // auto-discover [McpServerTool]s in this assembly
+            .WithTools(McpInterop.VisibleTools(typeof(Program).Assembly));   // 尊重 _State\mcp-interop.json 的屏蔽
 
         // CallTool 参数错误守卫：拦截 SDK 参数绑定失败（缺失必填参数 / 未知参数名 / 类型错误），
         // 返回结构化错误响应（含预期参数清单与相似参数名建议），替代 SDK 的笼统
@@ -166,3 +166,4 @@ public partial class Program
         await app.RunAsync();
     }
 }
+
