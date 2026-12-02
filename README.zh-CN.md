@@ -618,6 +618,26 @@ dotnet publish RimworldDataServer.csproj -c Release -r win-x64 --self-contained 
 
 错误码：`invalid_regex`（正则无效）、`language_not_found`（language 无效）、`invalid_version`、`game_version_unknown`。
 
+### 互操作
+
+#### `set_interop`
+
+维护 `<root>\_State\mcp-interop.json`：当机器上另一个 MCP（例如 RimArcho）把本服务的某个工具做得更齐全时，把本服务那个工具**从 `tools/list` 里摘掉**，agent 就不会在同一件事上看到两套口径。只影响可见性，不改任何行为；删掉记录即恢复。
+
+参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `action` | — | `list`（查看现状）、`add`（新增或覆盖一条）、`remove`（删除一条）、`clear`（清空全部） |
+| `tool` | — | 要屏蔽的本服务工具名，例如 `search_defs`。`add` / `remove` 必填，并按已注册工具名校验 |
+| `by` | — | 谁接管了这个能力，例如 `ToumanLin/RimArcho`。`add` 必填，会写进配置并在启动日志里打印 |
+| `reason` | — | 为什么让出去，例如"排序规则更全，含 1.7 图鉴"。可选 |
+| `force` | `false` | `remove`：允许删除 `by` 与本次调用不一致的条目；`clear`：必须为 `true` |
+
+写入是增量的：`add` 只动指定工具那一条，其他条目原样保留。工具名写错会直接报 `invalid_argument`（而不是静默写进一个屏蔽不到任何东西的记录）；`remove` 一个不存在的条目返回 `changed: false`，不算失败。
+
+改动在**下次启动服务**后生效——运行中的进程 `tools/list` 已固定，所以响应里带 `restartRequired`。
+
 ## 数据构建与语义
 
 ### Def 数据库

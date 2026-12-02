@@ -618,6 +618,26 @@ Arguments:
 
 Error codes: `invalid_regex` (invalid regex), `language_not_found` (invalid language), `invalid_version`, `game_version_unknown`.
 
+### Interop
+
+#### `set_interop`
+
+Maintains `<root>\_State\mcp-interop.json`: when another MCP on the same machine (e.g. RimArcho) covers one of this server's tools better, that tool is **removed from `tools/list`** so an agent never sees two answers to the same question. Visibility only — no behavior is changed, and deleting the entry brings the tool back.
+
+Arguments:
+
+| Argument | Default | Description |
+|---|---|---|
+| `action` | — | `list` (show current shadows), `add` (insert or overwrite one entry), `remove` (delete one entry), `clear` (delete all) |
+| `tool` | — | Name of this server's tool to shadow, e.g. `search_defs`. Required for `add` / `remove`; validated against the registered tool names |
+| `by` | — | Who takes over the capability, e.g. `ToumanLin/RimArcho`. Required for `add`; recorded and printed in the startup log |
+| `reason` | — | Why it was handed over, e.g. "richer sorting rules, covers 1.7". Optional |
+| `force` | `false` | `remove`: allow deleting an entry whose `by` differs from this call's `by`. `clear`: must be `true` |
+
+Writes are incremental: `add` touches only the named tool and leaves other entries intact. An unknown tool name is an error (`invalid_argument`) rather than a silent no-op, and removing something that is not there returns `changed: false` instead of failing.
+
+Changes apply on the **next server start** — `tools/list` is fixed for a running process, so responses carry `restartRequired`.
+
 ## Data Building and Semantics
 
 ### Def Database
