@@ -363,3 +363,6 @@ MigrationBackup/
 FodyWeavers.xsd
 
 *.db
+# 发布产物（dist/ 与打包 zip 不入库，走 release 资产）
+dist/
+rdmcp_v*.zip
